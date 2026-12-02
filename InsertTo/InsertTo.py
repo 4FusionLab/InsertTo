@@ -11,8 +11,8 @@ from . import config, dialog, frame_link
 _RESOURCES = Path(__file__).parent / 'resources'
 _MENU_ID = '4FusionLab_InsertTo_SmartInsert'
 _menu = None
-_definition = None
-_created = None
+_definitions = []
+_created = []
 _sessions = []
 
 
@@ -25,9 +25,13 @@ class _Destroyed(adsk.core.CommandEventHandler):
 
 
 class _Created(adsk.core.CommandCreatedEventHandler):
+    def __init__(self, attach):
+        super().__init__()
+        self.attach = attach
+
     def notify(self, args):
         try:
-            session = dialog.attach(args.command)
+            session = self.attach(args.command)
             destroyed = _Destroyed()
             args.command.destroy.add(destroyed)
             _sessions.append((session, destroyed))
@@ -38,7 +42,7 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
 
 def run(context):
-    global _menu, _created, _definition
+    global _menu
     if _menu and _menu.isValid:
         return
 
@@ -50,15 +54,22 @@ def run(context):
         raise RuntimeError('The sketch Insert panel is unavailable.')
 
     try:
-        _definition = ui.commandDefinitions.addButtonDefinition(
-            config.COMMAND_ID, 'SVG', config.DESCRIPTION, str(_RESOURCES / 'svg')
-        )
-        _created = _Created()
-        _definition.commandCreated.add(_created)
+        from . import trace_dialog
+
         _menu = panel.controls.addDropDown(
             'Smart Insert', str(_RESOURCES / 'smart-insert'), _MENU_ID, 'SketchImportSVG', False
         )
-        _menu.controls.addCommand(_definition)
+        for identifier, label, description, resources, attach in (
+            (config.COMMAND_ID, 'SVG', config.DESCRIPTION, str(_RESOURCES / 'svg'), dialog.attach),
+            (config.TRACE_COMMAND_ID, 'Trace Image', 'Trace a PNG or JPEG as closed sketch curves.',
+             '', trace_dialog.TraceDialog),
+        ):
+            definition = ui.commandDefinitions.addButtonDefinition(identifier, label, description, resources)
+            _definitions.append(definition)
+            created = _Created(attach)
+            _created.append(created)
+            definition.commandCreated.add(created)
+            _menu.controls.addCommand(definition)
         frame_link.install(adsk.core.Application.get())
     except Exception:
         stop(context)
@@ -66,15 +77,18 @@ def run(context):
 
 
 def stop(context):
-    global _menu, _created, _definition
+    global _menu
     try:
         frame_link.uninstall()
         if _menu and _menu.isValid:
             _menu.deleteMe()
-        if _definition and _definition.isValid:
-            _definition.deleteMe()
+        for definition in reversed(_definitions):
+            if definition.isValid:
+                definition.deleteMe()
     finally:
-        _menu = _created = _definition = None
+        _menu = None
+        _definitions.clear()
+        _created.clear()
         for session, _ in _sessions:
             session.close()
         _sessions.clear()

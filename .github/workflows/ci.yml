@@ -100,6 +100,10 @@ jobs:
       - name: Generate reproducible Fusion ZIP and SHA-256
         shell: bash
         run: python scripts/build.py --version "$PACKAGE_VERSION" --allow-template
+      - name: Trace PNG and JPEG using the extracted product
+        if: needs.project.outputs.initialized == 'true'
+        shell: bash
+        run: python scripts/check_trace_package.py --archive "dist/${ADDIN_NAME}-${PACKAGE_VERSION}.zip"
       - name: Validate package and embedded manifest
         uses: 4FusionLab/.github/.github/actions/verify-archive@ad9d60ba4aabc494b4f2c85d6c566a50ca423751
         with:

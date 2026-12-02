@@ -24,6 +24,18 @@ python scripts/build.py --version 0.1.0
 
 The archive in `dist/` contains the installable InsertTo folder. For development, register that folder or the source package via **Scripts and Add-Ins**. Edit a sketch and open **Insert → Smart Insert → SVG**.
 
+## Trace Image verification cycle
+
+1. Reproduce the report using the same image type, polarity and final size. Make a small original fixture for the regression. Keep user-supplied photographs in local acceptance runs.
+2. Run the tests and validator in **Local build**. The reference `tests/fixtures/artwork-sheet.jpg` has nine signs, each with a hole, and 27 separate marks. Expect 45 outline rings. The transparent PNG should keep its outer outline and hole.
+3. Build a candidate, then run the command below with its ZIP filename. It checks the checksum and manifest version, extracts the package into a clean directory, and traces a PNG and a JPEG using the installed code.
+4. In a separate Fusion document, check the automatic subject, picking a different object, light lettering on a dark background, and holes in the filled preview. Click **Insert**, compare the resulting line count with the preview, and check **Undo**, **Redo** and a separate **Cancel**. Check the confirmation and progress display on a dense trace. Record the OS and Fusion version for each native run.
+5. For any mismatch, add a reproducer and repeat with the corrected build. Publish through the repository's existing checks and packaging workflow.
+
+```bash
+python scripts/check_trace_package.py --archive dist/InsertTo-0.1.0.zip
+```
+
 ## Native acceptance checklist
 
 - Install, start, stop and restart without duplicated controls or leaking handlers.

@@ -99,7 +99,7 @@ class _RestoreFailed(RuntimeError):
 
 
 @contextmanager
-def _batch_edit(sketch):
+def batch_edit(sketch):
     """Solve once while keeping downstream features out of the deferred edit."""
     if sketch.isComputeDeferred:
         yield
@@ -136,7 +136,7 @@ def _batch_edit(sketch):
             try:
                 sketch.isComputeDeferred = False
             except Exception as error:
-                raise _RestoreFailed('Fusion could not recompute the linked sketch.') from error
+                raise _RestoreFailed('Fusion could not recompute the sketch.') from error
     finally:
         if moved and timeline.markerPosition != marker:
             try:
@@ -157,7 +157,7 @@ def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, in
     matrix = _matrix(svg_geometry.Placement(0, 0, doc.width_mm, doc.height_mm), target)
     link_id = uuid4().hex
     added = []
-    with _batch_edit(sketch):
+    with batch_edit(sketch):
         splines = sketch.sketchCurves.sketchFixedSplines
         index_attr = None
         try:
@@ -253,7 +253,7 @@ def _refresh(attr, record, target, curves):
             raise ValueError('Fusion could not transform a linked curve.')
         edits.append((curve, original, updated))
 
-    with _batch_edit(attr.parent):
+    with batch_edit(attr.parent):
         applied = []
         try:
             for curve, original, updated in edits:
