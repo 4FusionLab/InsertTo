@@ -2,6 +2,6 @@
 
 ADDIN_NAME = 'InsertTo'
 DISPLAY_NAME = 'InsertTo'
-DESCRIPTION = 'Import SVG artwork into a sketch frame with accurate dimensions and live placement preview.'
+DESCRIPTION = 'Place SVG curves on a sketch plane or fit them to a linked frame with accurate dimensions and live preview.'
 COMMAND_ID = '4FusionLab_InsertTo_77ac0485344b'
 INITIALIZED = True

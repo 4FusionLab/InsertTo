@@ -7,6 +7,7 @@ import adsk.core
 import adsk.fusion
 
 from . import fusion_import, svg_geometry
+from .manipulator import TransformControls
 
 
 _RESOURCES = Path(__file__).with_name('resources')
@@ -16,6 +17,15 @@ _ANCHORS = (
     ('Center left', 'center-left'), ('Center', 'center'), ('Center right', 'center-right'),
     ('Bottom left', 'bottom-left'), ('Bottom center', 'bottom-center'), ('Bottom right', 'bottom-right'),
 )
+
+
+_ALIGN_HORIZONTAL = (('Left', 'center-left'), ('Center', 'center'), ('Right', 'center-right'))
+_ALIGN_VERTICAL = (('Top', 'top-center'), ('Center', 'center'), ('Bottom', 'bottom-center'))
+
+
+def _show(control, visible):
+    if control.isVisible != visible:
+        control.isVisible = visible
 
 
 def _icon_list(inputs, id_, label, choices, default):
@@ -40,9 +50,13 @@ def _listen(event, base, callback):
 class _Dialog:
     def __init__(self, command):
         self.app = adsk.core.Application.get()
+        self.design = adsk.fusion.Design.cast(self.app.activeProduct)
+        self.owner_document = self.app.activeDocument
         self.sketch = adsk.fusion.Sketch.cast(self.app.activeEditObject)
         self.document = None
         self.bounds = None
+        self.frame_sketch = None
+        self.artwork_bounds = None
         self.file_error = ''
         self.preview_error = ''
 
@@ -51,24 +65,52 @@ class _Dialog:
         inputs = command.commandInputs
         self.browse = inputs.addBoolValueInput('svgFile', 'SVG file', False, '', False)
         self.browse.text = 'Choose file…'
+        self.plane = inputs.addSelectionInput(
+            'targetPlane', 'Sketch plane', 'Select a construction plane or a planar face'
+        )
+        self.plane.addSelectionFilter('ConstructionPlanes')
+        self.plane.addSelectionFilter('PlanarFaces')
+        self.plane.setSelectionLimits(0, 1)
+        self.plane.tooltip = 'Create a sketch on this plane or face.'
         self.frame = inputs.addSelectionInput(
-            'frame', 'Frame', 'Select a sketch profile or a closed contour'
+            'frame', 'Frame (optional)', 'Select a sketch profile or a closed contour'
         )
         self.frame.addSelectionFilter('Profiles')
         self.frame.addSelectionFilter('SketchCurves')
-        self.frame.setSelectionLimits(1, 0)
-        self.frame.tooltip = 'Select a profile, a closed curve, or curves forming one closed contour.'
-        self.scaling = _icon_list(inputs, 'scale', 'Scale', _MODES, 'fit')
-        self.anchor = _icon_list(inputs, 'anchor', 'Anchor', _ANCHORS, 'center')
-        self.anchor.tooltip = 'Align this point on the SVG page with the same point on the frame.'
-        self.anchor.isVisible = False
+        self.frame.setSelectionLimits(0, 0)
+        self.frame.tooltip = 'Select a profile or closed contour to fit the SVG to its frame.'
+        self.extent = inputs.addDropDownCommandInput(
+            'svgBounds', 'Use bounds of', adsk.core.DropDownStyles.TextListDropDownStyle
+        )
+        self.extent.listItems.add('SVG page', True)
+        self.extent.listItems.add('Artwork', False)
+        self.extent.tooltip = 'Artwork measures the imported paths and ignores empty margins in the SVG page.'
+        self.scaling = _icon_list(inputs, 'scale', 'Fit to frame', _MODES, 'fit')
+        self.anchor = _icon_list(inputs, 'anchor', 'Align from', _ANCHORS, 'center')
+        self.fit_x = _icon_list(inputs, 'fitAlignX', 'Align', _ALIGN_HORIZONTAL, 'center')
+        self.fit_y = _icon_list(inputs, 'fitAlignY', 'Align', _ALIGN_VERTICAL, 'center')
+        self.anchor.tooltip = 'Match this point on the source bounds to the same point on the frame.'
+        units = self.design.unitsManager.defaultLengthUnits if self.design else 'mm'
+        self.inset = inputs.addValueInput(
+            'frameInset', 'Inset', units, adsk.core.ValueInput.createByReal(0)
+        )
+        self.inset.minimumValue = 0
+        self.inset.tooltip = 'Apply an equal margin inside all four sides of the frame.'
+        self.link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
+        self.link.tooltip = 'Update the inserted curves when the source frame changes.'
+        self.transform = TransformControls(inputs, units)
+        self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
         self.status.isFullWidth = True
-        self._status('Choose an SVG file.' if self.sketch else 'Edit a sketch to import an SVG.')
+        self._show_target_controls()
+        self._show_alignment(None)
+        self._status('Choose an SVG file.')
         self.handlers = [
             _listen(command.inputChanged, adsk.core.InputChangedEventHandler, self._changed),
             _listen(command.validateInputs, adsk.core.ValidateInputsEventHandler, self._validate),
             _listen(command.executePreview, adsk.core.CommandEventHandler, self._preview),
+            _listen(command.mouseDragEnd, adsk.core.MouseEventHandler, self._dragged),
+            _listen(command.mouseDrag, adsk.core.MouseEventHandler, self._dragged),
             _listen(command.execute, adsk.core.CommandEventHandler, self._execute),
         ]
 
@@ -88,6 +130,7 @@ class _Dialog:
         self.browse.text = Path(filename).name
         self.browse.tooltip = filename
         self.document = None
+        self.artwork_bounds = None
         self.file_error = ''
         try:
             self.document = svg_geometry.read_svg(filename)
@@ -97,59 +140,164 @@ class _Dialog:
 
     def _changed(self, args):
         changed = args.input.id
-        if changed not in ('svgFile', 'frame', 'scale', 'anchor'):
-            return
         try:
-            if changed == 'svgFile':
-                if not self._choose_file():
-                    return
-            elif changed == 'frame':
+            if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
+                               'fitAlignX', 'fitAlignY', 'svgBounds', 'frameInset', 'linkFrame'):
+                if self.transform.handles(changed):
+                    self.preview_error = ''
+                    if self.transform.changed(changed):
+                        self.command.doExecutePreview()
+                return
+            if changed == 'svgFile' and not self._choose_file():
+                return
+            if changed in ('frame', 'targetPlane'):
                 self.bounds = None
-            elif changed == 'scale':
-                self.anchor.isVisible = self._mode() == 'original'
+                self.frame_sketch = None
+                self._show_target_controls()
             self.preview_error = ''
         except Exception as exc:
             self.app.log(traceback.format_exc())
             self.preview_error = str(exc)
 
+    def _dragged(self, args):
+        if self.transform.read_drag():
+            self.preview_error = ''
+            self.command.doExecutePreview()
+
     def _mode(self):
+        if not self.frame.selectionCount:
+            return 'original'
         return _MODES[self.scaling.selectedItem.index][1]
 
-    def _placement(self):
-        if not self.sketch or not self.sketch.isValid or self.app.activeEditObject != self.sketch:
-            raise ValueError('Edit a sketch to import an SVG.')
+    def _show_target_controls(self):
+        has_frame = bool(self.frame.selectionCount)
+        has_plane = bool(self.plane.selectionCount)
+        # Keep both available when starting outside a sketch. Once chosen, the
+        # active target stays visible so the user can clear or replace it.
+        _show(self.plane, self.sketch is None and (not has_frame or has_plane))
+        _show(self.frame, self.sketch is not None or not has_plane or has_frame)
+        _show(self.scaling, has_frame)
+        _show(self.inset, has_frame)
+        _show(self.link, has_frame and self._mode() in ('fit', 'stretch'))
+
+    def _show_alignment(self, fit_options):
+        _show(self.anchor, bool(self.frame.selectionCount) and self._mode() == 'original')
+        _show(self.fit_x, bool(fit_options and 'center-left' in fit_options))
+        _show(self.fit_y, bool(fit_options and 'top-center' in fit_options))
+
+    def _destination(self):
         if self.document is None:
             raise ValueError(self.file_error or 'Choose an SVG file.')
-        if self.frame.selectionCount == 0:
-            raise ValueError('Select a sketch profile or a closed contour for the frame.')
-        if self.bounds is None:
-            entities = [self.frame.selection(i).entity for i in range(self.frame.selectionCount)]
-            self.bounds = fusion_import.frame_bounds(self.sketch, entities)
-        anchor = _ANCHORS[self.anchor.selectedItem.index][1]
-        return svg_geometry.placement(self.document, self.bounds, self._mode(), anchor)
+        if not self.design or not self.design.isValid or self.app.activeDocument != self.owner_document:
+            raise ValueError('Open a Fusion design to insert an SVG.')
+        if self.sketch and (not self.sketch.isValid or self.app.activeEditObject != self.sketch):
+            raise ValueError('The destination sketch is no longer being edited.')
+        if self.frame.selectionCount:
+            if self.plane.selectionCount:
+                raise ValueError('Choose a sketch frame or a new sketch plane.')
+            if self.bounds is None:
+                entities = [self.frame.selection(i).entity for i in range(self.frame.selectionCount)]
+                self.frame_sketch = self.sketch or entities[0].parentSketch
+                self.bounds = fusion_import.frame_bounds(self.frame_sketch, entities)
+            if not self.frame_sketch.isValid:
+                raise ValueError('The frame sketch is no longer available.')
+            return self.frame_sketch, None
+        if self.sketch:
+            return self.sketch, None
+        plane = self.plane.selection(0).entity if self.plane.selectionCount else None
+        fusion_import.validate_plane(plane)
+        return None, plane
+
+    def _use_artwork(self):
+        return self.extent.selectedItem.index == 1
+
+    def _placements(self):
+        frame = self.bounds if self.frame.selectionCount else None
+        mode = self._mode()
+        artwork = self.artwork_bounds if self._use_artwork() else None
+        if frame and not self.inset.isValidExpression:
+            raise ValueError('Enter a valid inset distance.')
+        inset = self.inset.value * 10 if frame else 0
+        fit_options = None
+        anchor = 'center'
+        if mode == 'fit':
+            fit_options = svg_geometry.fit_anchors(self.document, frame, bounds=artwork, inset_mm=inset)
+            if 'center-left' in fit_options:
+                anchor = _ALIGN_HORIZONTAL[self.fit_x.selectedItem.index][1]
+            elif 'top-center' in fit_options:
+                anchor = _ALIGN_VERTICAL[self.fit_y.selectedItem.index][1]
+        elif mode == 'original' and frame:
+            anchor = _ANCHORS[self.anchor.selectedItem.index][1]
+        self._show_alignment(fit_options)
+        settings = dict(mode=mode, anchor=anchor, bounds=artwork, inset_mm=inset)
+        baseline = svg_geometry.placement(self.document, frame, **settings)
+        dx, dy, angle, scale = self.transform.values()
+        settings.update(x_mm=dx, y_mm=dy, rotation=angle, scale=scale)
+        target = svg_geometry.placement(self.document, frame, **settings)
+        return baseline, target, settings
+
+    def _dimensions(self, target):
+        left, bottom, right, top = target.selected_box
+        self._status(f'SVG page   {self.document.width_mm:.6g} × {self.document.height_mm:.6g} mm\n'
+                     f'Insert   {right - left:.6g} × {top - bottom:.6g} mm')
 
     def _validate(self, args):
         try:
-            target = self._placement()
+            self._show_target_controls()
+            self._destination()
+        except Exception as exc:
+            args.areInputsValid = False
+            self._show_alignment(None)
+            self.transform.hide()
+            self._status(str(exc))
+            return
+        try:
             if self.preview_error:
                 raise ValueError(self.preview_error)
+            if self._use_artwork() and self.artwork_bounds is None:
+                # A temporary measuring sketch is allowed only in preview/execute.
+                self._show_alignment(None)
+                self._status('Measuring artwork…')
+            else:
+                _, target, _ = self._placements()
+                self._dimensions(target)
+            args.areInputsValid = True
         except Exception as exc:
             args.areInputsValid = False
             self._status(str(exc))
-            return
-        args.areInputsValid = True
-        self._status(f'SVG   {self.document.width_mm:.6g} × {self.document.height_mm:.6g} mm\n'
-                     f'Insert   {target.width_mm:.6g} × {target.height_mm:.6g} mm')
+
+    def _insert(self, sketch, plane, preview):
+        destination = fusion_import.sketch_for_target(self.design, sketch, plane)
+        try:
+            if self._use_artwork() and self.artwork_bounds is None:
+                self.artwork_bounds = fusion_import.measure_artwork(destination, self.document)
+            baseline, target, settings = self._placements()
+            if preview:
+                self.transform.position(destination, baseline.pivot)
+            frame = self.bounds if self.frame.selectionCount else None
+            if frame and self.link.value and settings['mode'] in ('fit', 'stretch'):
+                from . import frame_link
+
+                entities = [self.frame.selection(i).entity for i in range(self.frame.selectionCount)]
+                frame_link.insert(destination, self.document, target, entities, **settings)
+            else:
+                fusion_import.import_svg(destination, self.document, target, frame)
+            self._dimensions(target)
+        except Exception:
+            if sketch is None and destination.isValid:
+                destination.deleteMe()
+            raise
 
     def _preview(self, args):
         args.isValidResult = False
         try:
-            target = self._placement()
-        except (ValueError, RuntimeError) as exc:
+            sketch, plane = self._destination()
+        except Exception as exc:
             self._status(str(exc))
+            self.transform.hide()
             return
         try:
-            fusion_import.import_svg(self.sketch, self.document, target, self.bounds)
+            self._insert(sketch, plane, preview=True)
             self.preview_error = ''
             # Fusion owns the preview transaction and rolls it back on change or Cancel.
             args.isValidResult = True
@@ -160,12 +308,11 @@ class _Dialog:
 
     def _execute(self, args):
         try:
-            target = self._placement()
-            fusion_import.import_svg(self.sketch, self.document, target, self.bounds)
+            self._insert(*self._destination(), preview=False)
         except Exception as exc:
             self.app.log(traceback.format_exc())
             args.executeFailed = True
-            args.executeFailedMessage = f'SVG import failed. {exc}'
+            args.executeFailedMessage = f'SVG insert failed. {exc}'
 
 
 def attach(command):

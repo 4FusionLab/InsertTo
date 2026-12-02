@@ -51,6 +51,56 @@ def _rectangle_angle(geometry):
     return 0.0 if abs(angle) < 1e-12 else angle
 
 
+def resolve_frame_axis(curves, axis):
+    """Recover a linked rectangle from its original, directed horizontal edge."""
+    if axis is None or len(curves) != 4:
+        return None
+    geometry = [curve.geometry for curve in curves]
+    if any(line.objectType != 'adsk::core::Line3D' for line in geometry):
+        return None
+    edge = geometry[axis['index']]
+    dx = (edge.endPoint.x - edge.startPoint.x) * axis['sign']
+    dy = (edge.endPoint.y - edge.startPoint.y) * axis['sign']
+    angle = math.atan2(dy, dx)
+    sides = [(_rotate(*_xy(line.startPoint), -angle), _rotate(*_xy(line.endPoint), -angle))
+             for line in geometry]
+    xs, ys = zip(*(point for side in sides for point in side))
+    left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
+    tol = 1e-6  # Fusion point tolerance, cm
+    if right - left <= tol or top - bottom <= tol:
+        return None
+    corners = ((left, bottom), (right, bottom), (right, top), (left, top))
+    edges = set()
+    for side in sides:
+        indices = []
+        for point in side:
+            index = min(range(4), key=lambda i: math.dist(point, corners[i]))
+            if math.dist(point, corners[index]) > tol:
+                return None
+            indices.append(index)
+        edges.add(tuple(sorted(indices)))
+    if edges != {(0, 1), (1, 2), (2, 3), (0, 3)}:
+        return None
+    return Frame((left * 10, bottom * 10, right * 10, top * 10), angle)
+
+
+def capture_frame_axis(curves, frame):
+    """Persist an edge index in the link's ordered token list and its sense."""
+    if len(curves) != 4:
+        return None
+    co, si = math.cos(frame.angle), math.sin(frame.angle)
+    for index, curve in enumerate(curves):
+        line = curve.geometry
+        if line.objectType != 'adsk::core::Line3D':
+            return None
+        dx, dy = line.endPoint.x - line.startPoint.x, line.endPoint.y - line.startPoint.y
+        length = math.hypot(dx, dy)
+        if length and abs(co * dy - si * dx) <= 1e-7 * length:
+            axis = {'index': index, 'sign': 1 if dx * co + dy * si >= 0 else -1}
+            return axis if resolve_frame_axis(curves, axis) is not None else None
+    return None
+
+
 def _closed_chain(curves):
     """Check all selected segments form one cycle, including coincident endpoints."""
     if len(curves) == 1 and curves[0].objectType in (
@@ -123,7 +173,6 @@ def frame_bounds(sketch, entities):
             raise ValueError('Choose one profile, or only curves from one contour.')
         outer = next(loop for loop in profile.profileLoops if loop.isOuter)
         geometry = [curve.geometry for curve in outer.profileCurves]
-        boxes = [profile.boundingBox]
     else:
         curves = [adsk.fusion.SketchCurve.cast(e) for e in entities]
         if not all(curves):
@@ -136,18 +185,22 @@ def frame_bounds(sketch, entities):
                 loop = _isolated_profile_loop(sketch, seed)
         if loop is not None:
             geometry = [edge.geometry for edge in loop.profileCurves]
-            boxes = [edge.boundingBox for edge in loop.profileCurves]
         else:
             if not _closed_chain(curves):
                 raise ValueError('Choose one closed contour, or select its shaded profile.')
             geometry = [curve.geometry for curve in curves]
-            boxes = [curve.boundingBox for curve in curves]
 
     angle = _rectangle_angle(geometry)
-    if angle:
+    if all(g.objectType == 'adsk::core::Line3D' for g in geometry):
         points = [_rotate(*_xy(p), -angle) for g in geometry for p in (g.startPoint, g.endPoint)]
     else:
-        points = [_xy(p) for box in boxes for p in (box.minPoint, box.maxPoint)]
+        # Fusion can expose the previous display boundingBox after loading a
+        # changed sketch. Its current transient curve geometry is authoritative.
+        wire, _ = adsk.fusion.TemporaryBRepManager.get().createWireFromCurves(geometry, True)
+        if not wire:
+            raise ValueError('Fusion could not measure the selected frame.')
+        box = wire.preciseBoundingBox
+        points = [_xy(box.minPoint), _xy(box.maxPoint)]
     x, y = zip(*points)
     bounds = (min(x) * 10, min(y) * 10, max(x) * 10, max(y) * 10)
     if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
@@ -155,11 +208,43 @@ def frame_bounds(sketch, entities):
     return Frame(bounds, angle)
 
 
-def import_svg(sketch, doc, target, frame):
-    """Create editable native geometry using the same operation for preview and commit."""
-    svg = svg_geometry.normalized_svg(doc, target, rotation=frame.angle)
+def validate_plane(plane_or_face):
+    """Validate the command selection without changing the model."""
+    import adsk.core
+    import adsk.fusion
+
+    if plane_or_face and plane_or_face.isValid:
+        if adsk.fusion.ConstructionPlane.cast(plane_or_face):
+            return
+        face = adsk.fusion.BRepFace.cast(plane_or_face)
+        if face and adsk.core.Plane.cast(face.geometry):
+            return
+    raise ValueError('Select a construction plane or a planar face.')
+
+
+def sketch_for_target(design, active_sketch, plane_or_face):
+    """Resolve the destination inside a preview or execute transaction."""
+    if active_sketch is not None:
+        if not active_sketch.isValid:
+            raise ValueError('The destination sketch is no longer available.')
+        return active_sketch
+    validate_plane(plane_or_face)
+    sketches = design.activeComponent.sketches
+    occurrence = design.activeOccurrence
+    if occurrence:
+        sketch = sketches.addWithoutEdges(plane_or_face, occurrence)
+    else:
+        sketch = sketches.addWithoutEdges(plane_or_face)
+    if sketch is None:
+        raise ValueError('Fusion could not create a sketch on the selected plane.')
+    sketch.name = 'Smart Insert SVG'
+    return sketch
+
+
+def _insert_curves(sketch, doc, target):
+    svg = svg_geometry.normalized_svg(doc, target, rotation=target.rotation)
     x0, y0 = target.left_mm, target.bottom_mm
-    corners = [_rotate(x, y, frame.angle)
+    corners = [_rotate(x, y, target.rotation)
                for x in (x0, x0 + target.width_mm)
                for y in (y0, y0 + target.height_mm)]
     # Fusion inserts at the SVG viewport's upper-left corner, in sketch cm.
@@ -171,3 +256,56 @@ def import_svg(sketch, doc, target, frame):
         before = sketch.sketchCurves.count
         if not sketch.importSVG(str(path), left_cm, top_cm, 1.0) or sketch.sketchCurves.count <= before:
             raise ValueError('Fusion found no importable sketch curves in the SVG.')
+
+
+def measure_artwork(sketch, doc):
+    """Measure only imported paths at 1:1, in mm relative to the SVG page."""
+    import adsk.fusion
+
+    component = sketch.parentComponent
+    scratch = component.sketches.addWithoutEdges(component.xYConstructionPlane)
+    try:
+        _insert_curves(scratch, doc, svg_geometry.Placement(0, 0, doc.width_mm, doc.height_mm))
+        # A fresh sketch excludes existing geometry and projected face edges.
+        # Curve.geometry is in sketch space. Kernel extrema also handle splines
+        # whose control hull extends beyond the artwork itself.
+        manager = adsk.fusion.TemporaryBRepManager.get()
+        curves = [curve.geometry for curve in scratch.sketchCurves if not curve.isConstruction]
+        if not curves:
+            raise ValueError('The SVG contains no measurable curves.')
+        wire, _ = manager.createWireFromCurves(curves, True)
+        if wire is None:
+            raise ValueError('Fusion could not measure the imported artwork.')
+        box = wire.preciseBoundingBox
+        return (box.minPoint.x * 10, box.minPoint.y * 10,
+                box.maxPoint.x * 10, box.maxPoint.y * 10)
+    finally:
+        scratch.deleteMe()
+
+
+def _add_outline(sketch, outline):
+    import adsk.core
+
+    points = [adsk.core.Point3D.create(x / 10, y / 10, 0) for x, y in outline]
+    lines = sketch.sketchCurves.sketchLines
+    # In page-local coordinates, line artwork collapses one pair of sides.
+    # Rotation preserves edge lengths. Use Fusion's point tolerance in mm.
+    tolerance_mm = 1e-5
+    if min(math.dist(outline[0], outline[i]) for i in (1, 3)) <= tolerance_mm:
+        if math.dist(outline[0], outline[2]) > tolerance_mm:
+            lines.addByTwoPoints(points[0], points[2]).isConstruction = True
+        return
+    first = lines.addByTwoPoints(points[0], points[1])
+    first.isConstruction = True
+    previous = first.endSketchPoint
+    for end in (points[2], points[3], first.startSketchPoint):
+        line = lines.addByTwoPoints(previous, end)
+        line.isConstruction = True
+        previous = line.endSketchPoint
+
+
+def import_svg(sketch, doc, target, frame):
+    """Draw the same sketch entities for native preview and commit."""
+    _insert_curves(sketch, doc, target)
+    if frame is None:
+        _add_outline(sketch, target.outline)

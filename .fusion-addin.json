@@ -1,6 +1,6 @@
 {
   "name": "InsertTo",
   "display_name": "InsertTo",
-  "description": "Import SVG artwork into a sketch frame with accurate dimensions and live placement preview.",
+  "description": "Place SVG curves on a sketch plane or fit them to a linked frame with accurate dimensions and live preview.",
   "initialized": true
 }

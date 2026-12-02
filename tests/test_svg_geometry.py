@@ -6,7 +6,7 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 
-from InsertTo.svg_geometry import MM_PER_PX, SVG, normalized_svg, placement, read_svg
+from InsertTo.svg_geometry import MM_PER_PX, SVG, fit_anchors, normalized_svg, placement, placement_delta, read_svg
 
 
 def document(attributes, content=''):
@@ -52,6 +52,87 @@ class GeometryTests(unittest.TestCase):
                     rect = placement(doc, (10, 30, 20, 40), 'original', anchor)
                     self.assertEqual((rect.width_mm, rect.height_mm), (50, 20))
                     self.assertEqual((rect.left_mm, rect.bottom_mm), (x, y))
+
+    def test_fit_with_inset_changes_available_axis_and_anchor(self):
+        doc = document('width="50mm" height="20mm"')
+        frame = (10, 30, 110, 110)
+        self.assertEqual(fit_anchors(doc, frame, inset_mm=10),
+                         ('top-center', 'center', 'bottom-center'))
+        for anchor, bottom in [('top-center', 68), ('center', 54), ('bottom-center', 40)]:
+            p = placement(doc, frame, 'fit', anchor, inset_mm=10)
+            self.assertEqual(p.selected_box, (20, bottom, 100, bottom + 32))
+        self.assertEqual(fit_anchors(doc, (0, 0, 150, 40)),
+                         ('center-left', 'center', 'center-right'))
+        self.assertEqual(fit_anchors(doc, (0, 0, 100, 40)), ('center',))
+        for inset in (-1, 40, 100):
+            with self.assertRaises(ValueError):
+                placement(doc, frame, inset_mm=inset)
+
+    def test_artwork_placement_preserves_page_to_drawing_offset(self):
+        doc = document('width="100mm" height="80mm"')
+        # Artwork includes points beyond the left page edge.
+        bounds = (-5, 15, 15, 25)
+        p = placement(doc, (0, 0, 90, 50), 'stretch', inset_mm=5, bounds=bounds)
+        self.assertEqual(p.selected_box, (5, 5, 85, 45))
+        self.assertEqual((p.left_mm, p.bottom_mm, p.width_mm, p.height_mm), (25, -55, 400, 320))
+        self.assertEqual(p.outline, ((5, 5), (85, 5), (85, 45), (5, 45)))
+
+    def test_free_placement_aligns_artwork_anchor_at_selected_point_after_rotation(self):
+        doc = document('width="100mm" height="80mm"')
+        p = placement(doc, None, anchor='top-right', bounds=(12, 19, 32, 29),
+                      x_mm=-22, y_mm=45, rotation=math.pi/2, scale=2)
+        self.assertEqual(p.pivot, (-22, 45))
+        for actual, expected in zip(p.outline, [(-2, 5), (-2, 45), (-22, 45), (-22, 5)]):
+            for value, reference in zip(actual, expected):
+                self.assertAlmostEqual(value, reference)
+        self.assertEqual((p.width_mm, p.height_mm), (200, 160))
+
+    def test_manual_offsets_use_sketch_axes_for_rotated_frame(self):
+        from InsertTo.fusion_import import Frame
+        doc = document('width="40mm" height="20mm"')
+        p = placement(doc, Frame((10, 20, 90, 80), math.pi/2), 'original', 'top-left',
+                      x_mm=5, y_mm=3, rotation=-math.pi/2, scale=1.5)
+        self.assertAlmostEqual(p.rotation, 0)
+        self.assertAlmostEqual(p.pivot[0], -75)
+        self.assertAlmostEqual(p.pivot[1], 13)
+        for actual, expected in zip(p.selected_box, (-75, -17, -15, 13)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_associative_delta_maps_artwork_corners_and_page_interior(self):
+        from InsertTo.fusion_import import Frame
+        doc = document('width="60mm" height="33mm"')
+        artwork = (12, -3, 41, 12)
+        old = placement(doc, Frame((2, 14, 122, 80), math.radians(65)), 'stretch',
+                        bounds=artwork, x_mm=7, y_mm=-2, rotation=math.radians(18))
+        new = placement(doc, Frame((-21, 3, 119, 43), math.radians(-38)), 'stretch',
+                        bounds=artwork, inset_mm=3, scale=1.3, x_mm=41, y_mm=71)
+        a, b, c, d, tx, ty = placement_delta(old, new)
+        for (x, y), (new_x, new_y) in zip(old.outline, new.outline):
+            self.assertAlmostEqual(a*x + c*y + tx, new_x)
+            self.assertAlmostEqual(b*x + d*y + ty, new_y)
+        # A control point outside the measured artwork has the same affine map.
+        def page_point(target):
+            x = target.left_mm + target.width_mm * 1.4
+            y = target.bottom_mm - target.height_mm * .2
+            co, si = math.cos(target.rotation), math.sin(target.rotation)
+            return co*x - si*y, si*x + co*y
+        x, y = page_point(old)
+        new_x, new_y = page_point(new)
+        self.assertAlmostEqual(a*x + c*y + tx, new_x)
+        self.assertAlmostEqual(b*x + d*y + ty, new_y)
+        for actual, expected in zip(placement_delta(new, new), (1, 0, 0, 1, 0, 0)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_one_dimensional_artwork_can_fit_and_align(self):
+        doc = document('width="100mm" height="80mm"')
+        bounds = (3, 10, 3, 30)
+        frame = (0, 0, 40, 60)
+        self.assertEqual(fit_anchors(doc, frame, bounds=bounds),
+                         ('center-left', 'center', 'center-right'))
+        p = placement(doc, frame, 'fit', 'center-right', bounds=bounds)
+        self.assertEqual(p.selected_box, (40, 0, 40, 60))
+        with self.assertRaises(ValueError):
+            placement(doc, frame, 'stretch', bounds=bounds)
 
     def test_normalization_preserves_margins_and_transforms_during_stretch(self):
         doc = document('width="200px" height="100px" viewBox="-10 20 50 50"',

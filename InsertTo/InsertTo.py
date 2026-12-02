@@ -5,7 +5,7 @@ from pathlib import Path
 
 import adsk.core
 
-from . import config, dialog
+from . import config, dialog, frame_link
 
 
 _RESOURCES = Path(__file__).parent / 'resources'
@@ -56,6 +56,7 @@ def run(context):
             'Smart Insert', str(_RESOURCES / 'smart-insert'), _MENU_ID, 'SketchImportSVG', False
         )
         _menu.controls.addCommand(_definition)
+        frame_link.install(adsk.core.Application.get())
     except Exception:
         stop(context)
         raise
@@ -64,6 +65,7 @@ def run(context):
 def stop(context):
     global _menu, _created, _definition
     try:
+        frame_link.uninstall()
         if _menu and _menu.isValid:
             _menu.deleteMe()
         if _definition and _definition.isValid:

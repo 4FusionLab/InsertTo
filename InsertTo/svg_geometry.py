@@ -1,7 +1,7 @@
 """SVG viewport sizing and placement in sketch coordinates (millimetres, Y up)."""
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -40,6 +40,29 @@ class Placement:
     bottom_mm: float
     width_mm: float
     height_mm: float
+    rotation: float = 0.0
+    # Artwork extent in the same pre-rotation plane as the placed SVG page.
+    artwork_box: tuple = None
+    pivot: tuple = field(default=None, compare=False)
+
+    @property
+    def selected_box(self):
+        if self.artwork_box is not None:
+            return self.artwork_box
+        return (self.left_mm, self.bottom_mm,
+                self.left_mm + self.width_mm, self.bottom_mm + self.height_mm)
+
+    @property
+    def outline(self):
+        left, bottom, right, top = self.selected_box
+        return tuple(_rotate(x, y, self.rotation) for x, y in (
+            (left, bottom), (right, bottom), (right, top), (left, top)
+        ))
+
+
+def _rotate(x, y, angle):
+    cosine, sine = math.cos(angle), math.sin(angle)
+    return cosine * x - sine * y, sine * x + cosine * y
 
 
 def _positive(value, label):
@@ -134,26 +157,103 @@ def read_svg(path):
     return SvgDocument(root, w, h, box, transform)
 
 
-def placement(doc, frame, mode='fit', anchor='center'):
-    """Align the SVG viewport to the selected frame bounding box, both in mm."""
-    xmin, ymin, xmax, ymax = frame
+def _source_box(doc, bounds):
+    if bounds is None:
+        return (0, 0, doc.width_mm, doc.height_mm)
+    x0, y0, x1, y1 = bounds
+    if not all(map(math.isfinite, bounds)) or x1 < x0 or y1 < y0 or (x0, y0) == (x1, y1):
+        raise ValueError('The SVG artwork has no measurable curve extent.')
+    return bounds
+
+
+def _inner_frame(frame, inset_mm):
+    if not math.isfinite(inset_mm) or inset_mm < 0:
+        raise ValueError('Inset must be a finite, nonnegative distance.')
     if not all(map(math.isfinite, frame)):
         raise ValueError('The selected frame must have finite coordinates.')
-    fw = _positive(xmax - xmin, 'Frame width')
-    fh = _positive(ymax - ymin, 'Frame height')
-    if mode == 'fit':
-        scale = min(fw / doc.width_mm, fh / doc.height_mm)
-        w, h = doc.width_mm * scale, doc.height_mm * scale
-    elif mode == 'stretch':
-        w, h = fw, fh
-    elif mode == 'original':
-        w, h = doc.width_mm, doc.height_mm
-    else:
-        raise ValueError('Select a supported scale mode.')
-    if mode == 'original' and anchor not in _ANCHORS:
+    x0, y0, x1, y1 = frame
+    w, h = x1 - x0 - 2 * inset_mm, y1 - y0 - 2 * inset_mm
+    if w <= 0 or h <= 0:
+        raise ValueError('The frame must have positive width and height after applying the inset.')
+    return x0 + inset_mm, y0 + inset_mm, w, h
+
+
+def _fit_scale(w, h, fw, fh):
+    # A horizontal or vertical line is a valid drawing, also when fitted.
+    return min(fw / w if w else math.inf, fh / h if h else math.inf)
+
+
+def fit_anchors(doc, frame, *, bounds=None, inset_mm=0):
+    """Offer alignment along just the axis with remaining space after fitting."""
+    x0, y0, x1, y1 = _source_box(doc, bounds)
+    _, _, fw, fh = _inner_frame(frame, inset_mm)
+    w, h = x1 - x0, y1 - y0
+    factor = _fit_scale(w, h, fw, fh)
+    if not math.isclose(factor * w, fw, rel_tol=1e-10, abs_tol=1e-9):
+        return ('center-left', 'center', 'center-right')
+    if not math.isclose(factor * h, fh, rel_tol=1e-10, abs_tol=1e-9):
+        return ('top-center', 'center', 'bottom-center')
+    return ('center',)
+
+
+def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=0,
+              x_mm=0, y_mm=0, rotation=0, scale=1):
+    """Place a page or measured drawing, expressed in original page-local Y-up mm.
+
+    A free placement maps its anchor directly to the given sketch point. With a
+    frame, rotation follows the local frame axes and offsets use the sketch axes.
+    """
+    if anchor not in _ANCHORS:
         raise ValueError('Select a supported anchor.')
-    ax, ay = _ANCHORS[anchor] if mode == 'original' else _ANCHORS['center']
-    return Placement(xmin + ax * (fw - w), ymin + ay * (fh - h), w, h)
+    if not all(map(math.isfinite, (x_mm, y_mm, rotation))):
+        raise ValueError('Placement coordinates and angle must be finite.')
+    _positive(scale, 'Scale')
+    bx, by, right, top = _source_box(doc, bounds)
+    w, h = right - bx, top - by
+    ax, ay = _ANCHORS[anchor]
+    sx = sy = scale
+    if frame is None:
+        pivot_x, pivot_y = x_mm, y_mm
+    else:
+        xmin, ymin, fw, fh = _inner_frame(frame, inset_mm)
+        if mode == 'fit':
+            sx = sy = scale * _fit_scale(w, h, fw, fh)
+        elif mode == 'stretch':
+            if not w or not h:
+                raise ValueError('Stretch requires artwork with both width and height.')
+            sx, sy = scale * fw / w, scale * fh / h
+        elif mode != 'original':
+            raise ValueError('Select a supported scale mode.')
+        frame_angle = getattr(frame, 'angle', 0)
+        pivot_x, pivot_y = _rotate(xmin + ax * fw, ymin + ay * fh, frame_angle)
+        pivot_x, pivot_y = pivot_x + x_mm, pivot_y + y_mm
+        rotation += frame_angle
+    local_x, local_y = _rotate(pivot_x, pivot_y, -rotation)
+    left = local_x - (bx + ax * w) * sx
+    bottom = local_y - (by + ay * h) * sy
+    artwork_box = None if bounds is None else (
+        left + bx * sx, bottom + by * sy, left + right * sx, bottom + top * sy
+    )
+    return Placement(left, bottom, doc.width_mm * sx, doc.height_mm * sy,
+                     rotation, artwork_box, (pivot_x, pivot_y))
+
+
+def placement_delta(old, new):
+    """Map old sketch coordinates to new ones in mm: (a*x+c*y+tx, b*x+d*y+ty).
+
+    Both placements describe the same SVG page. The full page carries the
+    artwork offset even when positioning was computed from measured curves.
+    """
+    sx = new.width_mm / _positive(old.width_mm, 'Previous page width')
+    sy = new.height_mm / _positive(old.height_mm, 'Previous page height')
+    # Rotate back to the old page axes, resize, then rotate into the new axes.
+    co, so = math.cos(old.rotation), math.sin(old.rotation)
+    cn, sn = math.cos(new.rotation), math.sin(new.rotation)
+    a, c = cn * sx * co + sn * sy * so, cn * sx * so - sn * sy * co
+    b, d = sn * sx * co - cn * sy * so, sn * sx * so + cn * sy * co
+    tx, ty = _rotate(new.left_mm - sx * old.left_mm,
+                     new.bottom_mm - sy * old.bottom_mm, new.rotation)
+    return a, b, c, d, tx, ty
 
 
 def _format(value):

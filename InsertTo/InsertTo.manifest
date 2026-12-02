@@ -4,9 +4,9 @@
   "id": "d4f953a4-7cc6-4027-9699-dc025ebc8966",
   "author": "Pavel Kuznetsov",
   "description": {
-    "": "Import SVG artwork into a sketch frame with accurate dimensions and live placement preview."
+    "": "Place SVG curves on a sketch plane or fit them to a linked frame with accurate dimensions and live preview."
   },
   "version": "0.1.0",
-  "runOnStartup": false,
+  "runOnStartup": true,
   "supportedOS": "windows|mac"
 }
