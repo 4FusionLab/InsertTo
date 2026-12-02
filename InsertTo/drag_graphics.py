@@ -103,13 +103,21 @@ class DragGraphics:
         buffer = adsk.fusion.CustomGraphicsCoordinates.create(coords)
         lines = self._group.addLines(buffer, indices, False)
         lines.isSelectable = False
-        rgb = (206, 132, 50) if construction else (36, 149, 218)
-        lines.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
-            adsk.core.Color.create(*rgb, 255)
-        )
         if construction:
+            lines.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
+                adsk.core.Color.create(171, 108, 40, 255)
+            )
+            lines.weight = 1.5
             lines.lineStylePattern = adsk.fusion.LineStylePatterns.dashedLineStylePattern
-        lines.depthPriority = 5
+            lines.depthPriority = 5
+        else:
+            # Keep the drawing visible on a coplanar face or selected sketch profile.
+            lines.color = adsk.fusion.CustomGraphicsShowThroughColorEffect.create(
+                adsk.core.Color.create(132, 81, 184, 255), 1.0
+            )
+            lines.weight = 3.0
+            lines.lineStylePattern = adsk.fusion.LineStylePatterns.continuousLineStylePattern
+            lines.depthPriority = 10
         return lines
 
     def _draw_outline(self):

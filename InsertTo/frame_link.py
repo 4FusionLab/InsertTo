@@ -1,5 +1,6 @@
 """Maintain fitted SVG geometry when a linked sketch frame changes."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import math
@@ -90,42 +91,93 @@ def _resolve_frame(design, sketch, reference):
     raise ValueError('The linked frame is missing or has changed topology.')
 
 
-def _source_geometry(sketch, doc):
-    return [g if g.objectType == 'adsk::core::NurbsCurve3D' else g.asNurbsCurve
-            for g in fusion_import.source_curves(sketch, doc)]
+class _RestoreFailed(RuntimeError):
+    """The entire Fusion command transaction must roll back."""
+
+
+@contextmanager
+def _batch_edit(sketch):
+    """Solve once while keeping downstream features out of the deferred edit."""
+    if sketch.isComputeDeferred:
+        yield
+        return
+    timeline = sketch.parentComponent.parentDesign.timeline
+    marker = timeline.markerPosition if timeline else 0
+    moved = False
+    try:
+        if timeline and timeline.count:
+            item = sketch.timelineObject
+            index = item.index if item else -1
+            if index < 0 or marker <= index:
+                # A suppressed sketch or collapsed timeline group has no safe
+                # marker to roll to. Keep Fusion's normal per-curve solve.
+                yield
+                return
+            if marker != index + 1:
+                moved = True
+                try:
+                    rolled = item.rollTo(False)
+                except RuntimeError:
+                    rolled = False
+                if not rolled:
+                    # Some edit contexts prohibit moving the timeline.
+                    # Retain the usual eager insert in the original context.
+                    if timeline.markerPosition != marker:
+                        timeline.markerPosition = marker
+                    yield
+                    return
+        sketch.isComputeDeferred = True
+        try:
+            yield
+        finally:
+            try:
+                sketch.isComputeDeferred = False
+            except Exception as error:
+                raise _RestoreFailed('Fusion could not recompute the linked sketch.') from error
+    finally:
+        if moved and timeline.markerPosition != marker:
+            try:
+                timeline.markerPosition = marker
+            except Exception as error:
+                raise _RestoreFailed('Fusion could not restore the timeline position.') from error
 
 
 def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, inset_mm=0,
-           x_mm=0, y_mm=0, rotation=0, scale=1):
-    """Create associative curves and their record in the preview/execute transaction."""
+           x_mm=0, y_mm=0, rotation=0, scale=1, source_curves=None):
+    """Create associative curves and their record in the execute transaction."""
     if mode not in ('fit', 'stretch'):
         raise ValueError('A frame link requires Fit or Stretch.')
     reference = _frame_reference(sketch, list(frame_entities))
-    geometry = _source_geometry(sketch, doc)
+    geometry = fusion_import.source_curves(sketch, doc) if source_curves is None else source_curves
     if not geometry:
         raise ValueError('The SVG contains no curves that can be linked.')
     matrix = _matrix(svg_geometry.Placement(0, 0, doc.width_mm, doc.height_mm), target)
     link_id = uuid4().hex
     added = []
-    try:
-        for nurbs in geometry:
-            if not nurbs.transformBy(matrix):
-                raise ValueError('Fusion could not position a linked SVG curve.')
-            curve = sketch.sketchCurves.sketchFixedSplines.addByNurbsCurve(nurbs)
-            if not curve:
-                raise ValueError('Fusion could not create a linked SVG curve.')
-            added.append(curve)
-            curve.attributes.add(_CURVES, link_id, '1')
-        record = {'frame': reference, 'page': [doc.width_mm, doc.height_mm],
-                  'pose': _pose(target), 'count': len(added),
-                  'options': dict(mode=mode, anchor=anchor, bounds=bounds, inset_mm=inset_mm,
-                                  x_mm=x_mm, y_mm=y_mm, rotation=rotation, scale=scale)}
-        sketch.attributes.add(_RECORD, link_id, json.dumps(record))
-    except Exception:
-        for curve in reversed(added):
-            if curve.isValid:
-                curve.deleteMe()
-        raise
+    with _batch_edit(sketch):
+        splines = sketch.sketchCurves.sketchFixedSplines
+        try:
+            for source in geometry:
+                # A preview can own these transient curves until command teardown.
+                nurbs = (source.copy() if source.objectType == 'adsk::core::NurbsCurve3D'
+                         else source.asNurbsCurve)
+                if not nurbs or not nurbs.transformBy(matrix):
+                    raise ValueError('Fusion could not position a linked SVG curve.')
+                curve = splines.addByNurbsCurve(nurbs)
+                if not curve:
+                    raise ValueError('Fusion could not create a linked SVG curve.')
+                added.append(curve)
+                curve.attributes.add(_CURVES, link_id, '1')
+            record = {'frame': reference, 'page': [doc.width_mm, doc.height_mm],
+                      'pose': _pose(target), 'count': len(added),
+                      'options': dict(mode=mode, anchor=anchor, bounds=bounds, inset_mm=inset_mm,
+                                      x_mm=x_mm, y_mm=y_mm, rotation=rotation, scale=scale)}
+            sketch.attributes.add(_RECORD, link_id, json.dumps(record))
+        except Exception:
+            for curve in reversed(added):
+                if curve.isValid:
+                    curve.deleteMe()
+            raise
 
 
 def _changed(design, attr):
@@ -146,10 +198,6 @@ def _owned_curves(design, attr):
     return [c for c in curves if c and c.isValid and c.parentSketch == sketch]
 
 
-class _RestoreFailed(RuntimeError):
-    """The entire Fusion command transaction must roll back."""
-
-
 def _refresh(attr, record, target, curves):
     matrix = _matrix(svg_geometry.Placement(*record['pose']), target)
     edits = []
@@ -160,21 +208,22 @@ def _refresh(attr, record, target, curves):
             raise ValueError('Fusion could not transform a linked curve.')
         edits.append((curve, original, updated))
 
-    applied = []
-    try:
-        for curve, original, updated in edits:
-            if not curve.replaceGeometry(updated):
-                raise ValueError('Fusion could not update a linked curve.')
-            applied.append((curve, original))
-        attr.value = json.dumps(dict(record, pose=_pose(target)))
-    except Exception:
+    with _batch_edit(attr.parent):
+        applied = []
         try:
-            for curve, original in reversed(applied):
-                if not curve.replaceGeometry(original):
-                    raise _RestoreFailed('Fusion could not restore a linked curve.')
-        except Exception as error:
-            raise _RestoreFailed('Fusion could not restore the linked geometry.') from error
-        raise
+            for curve, original, updated in edits:
+                if not curve.replaceGeometry(updated):
+                    raise ValueError('Fusion could not update a linked curve.')
+                applied.append((curve, original))
+            attr.value = json.dumps(dict(record, pose=_pose(target)))
+        except Exception:
+            try:
+                for curve, original in reversed(applied):
+                    if not curve.replaceGeometry(original):
+                        raise _RestoreFailed('Fusion could not restore a linked curve.')
+            except Exception as error:
+                raise _RestoreFailed('Fusion could not restore the linked geometry.') from error
+            raise
 
 
 def _attach(event, base, notify):

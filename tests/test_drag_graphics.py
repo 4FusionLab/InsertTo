@@ -54,6 +54,13 @@ class DragGraphicsTests(unittest.TestCase):
         with patch.dict(sys.modules, {'adsk': sdk, 'adsk.core': sdk.core, 'adsk.fusion': sdk.fusion}):
             drawing.set_outline((0, 0, 100, 50))
             drawing.show(page)
+            self.assertGreater(art.weight, page_outline.weight)
+            self.assertGreater(art.depthPriority, page_outline.depthPriority)
+            styles = sdk.fusion.LineStylePatterns
+            self.assertEqual(art.lineStylePattern, styles.continuousLineStylePattern)
+            self.assertEqual(page_outline.lineStylePattern, styles.dashedLineStylePattern)
+            self.assertEqual(art.color, sdk.fusion.CustomGraphicsShowThroughColorEffect.create.return_value)
+            self.assertEqual(page_outline.color, sdk.fusion.CustomGraphicsSolidColorEffect.create.return_value)
             drawing.set_outline((12, 4, 12, 30))
             drawing.show(page)
             page_outline.deleteMe.assert_called_once()

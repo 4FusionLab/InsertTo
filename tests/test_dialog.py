@@ -212,7 +212,8 @@ class DialogEventsTests(unittest.TestCase):
             session._execute(args)
             sketch, doc, target, entities = link.call_args.args
             self.assertEqual(target, self.graphics.show.call_args.args[0])
-            settings = link.call_args.kwargs
+            settings = link.call_args.kwargs.copy()
+            self.assertIs(settings.pop('source_curves'), source.return_value)
             self.assertEqual(settings, dict(mode='fit', anchor='bottom-center', bounds=None,
                                             inset_mm=1., x_mm=4, y_mm=5, rotation=0.3, scale=1.2))
             self.assertIs(sketch, session.sketch)

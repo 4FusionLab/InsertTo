@@ -62,6 +62,8 @@ class _Dialog:
 
         self.graphics = None
         self.graphics_key = None
+        self.source_document = None
+        self.source_curves = None
         self.graphics_pivot = None
 
         command.isExecutedWhenPreEmpted = False
@@ -146,6 +148,8 @@ class _Dialog:
         changed = args.input.id
         try:
             if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
+        self.source_document = None
+        self.source_curves = None
                                'fitAlignX', 'fitAlignY', 'svgBounds', 'frameInset', 'linkFrame'):
                 if self.transform.handles(changed):
                     self.preview_error = ''
@@ -298,10 +302,13 @@ class _Dialog:
                 self.close()
                 destination = fusion_import.sketch_for_target(self.design, sketch, plane)
                 source = svg_geometry.Placement(0, 0, self.document.width_mm, self.document.height_mm)
-                curves = preview_source.simple_curves(self.document)
-                if curves is None:
-                    curves = fusion_import.source_curves(destination, self.document)
-                self.graphics = drag_graphics.DragGraphics.capture(destination, curves, source)
+                if self.source_document is not self.document:
+                    curves = preview_source.simple_curves(self.document)
+                    if curves is None:
+                        curves = fusion_import.source_curves(destination, self.document)
+                    self.source_curves = curves
+                    self.source_document = self.document
+                self.graphics = drag_graphics.DragGraphics.capture(destination, self.source_curves, source)
                 self.graphics_key = key
             if self._use_artwork() and self.artwork_bounds is None:
                 self.artwork_bounds = self.graphics.artwork_bounds()
@@ -330,7 +337,9 @@ class _Dialog:
             _, target, settings = self._placements()
             if self._linked(settings):
                 entities = [self.frame.selection(i).entity for i in range(self.frame.selectionCount)]
-                frame_link.insert(destination, self.document, target, entities, **settings)
+                curves = self.source_curves if self.source_document is self.document else None
+                frame_link.insert(destination, self.document, target, entities, source_curves=curves,
+                                  **settings)
             else:
                 fusion_import.import_svg(destination, self.document, target, self.bounds)
             self._dimensions(target)
