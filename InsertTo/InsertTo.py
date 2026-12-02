@@ -18,7 +18,6 @@ _sessions = []
 
 class _Destroyed(adsk.core.CommandEventHandler):
     def notify(self, args):
-        with open("/tmp/insertto-drag-detailed.log","a") as out: print("InsertTo.py/notify",file=out)
         for session, handler in _sessions:
             if handler is self:
                 session.close()
@@ -27,7 +26,6 @@ class _Destroyed(adsk.core.CommandEventHandler):
 
 class _Created(adsk.core.CommandCreatedEventHandler):
     def notify(self, args):
-        with open("/tmp/insertto-drag-detailed.log","a") as out: print("InsertTo.py/notify",file=out)
         try:
             session = dialog.attach(args.command)
             destroyed = _Destroyed()
@@ -40,7 +38,6 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
 
 def run(context):
-    with open("/tmp/insertto-drag-detailed.log","a") as out: print("InsertTo.py/run",file=out)
     global _menu, _created, _definition
     if _menu and _menu.isValid:
         return
@@ -69,7 +66,6 @@ def run(context):
 
 
 def stop(context):
-    with open("/tmp/insertto-drag-detailed.log","a") as out: print("InsertTo.py/stop",file=out)
     global _menu, _created, _definition
     try:
         frame_link.uninstall()
