@@ -197,7 +197,7 @@ def fit_anchors(doc, frame, *, bounds=None, inset_mm=0):
 
 
 def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=0,
-              x_mm=0, y_mm=0, rotation=0, scale=1):
+              x_mm=0, y_mm=0, rotation=0, width_factor=1, height_factor=1, scale=1):
     """Place a page or measured drawing, expressed in original page-local Y-up mm.
 
     A free placement maps its anchor directly to the given sketch point. With a
@@ -208,33 +208,39 @@ def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=
     if not all(map(math.isfinite, (x_mm, y_mm, rotation))):
         raise ValueError('Placement coordinates and angle must be finite.')
     _positive(scale, 'Scale')
+    _positive(width_factor, 'Width factor')
+    _positive(height_factor, 'Height factor')
     bx, by, right, top = _source_box(doc, bounds)
     w, h = right - bx, top - by
     ax, ay = _ANCHORS[anchor]
-    sx = sy = scale
+    sx = sy = 1
     if frame is None:
         pivot_x, pivot_y = x_mm, y_mm
     else:
         xmin, ymin, fw, fh = _inner_frame(frame, inset_mm)
         if mode == 'fit':
-            sx = sy = scale * _fit_scale(w, h, fw, fh)
+            sx = sy = _fit_scale(w, h, fw, fh)
         elif mode == 'stretch':
             if not w or not h:
                 raise ValueError('Stretch requires artwork with both width and height.')
-            sx, sy = scale * fw / w, scale * fh / h
+            sx, sy = fw / w, fh / h
         elif mode != 'original':
             raise ValueError('Select a supported scale mode.')
         frame_angle = getattr(frame, 'angle', 0)
         pivot_x, pivot_y = _rotate(xmin + ax * fw, ymin + ay * fh, frame_angle)
         pivot_x, pivot_y = pivot_x + x_mm, pivot_y + y_mm
         rotation += frame_angle
+    sx = sx * width_factor * scale
+    sy = sy * height_factor * scale
+    page_width = _positive(doc.width_mm * sx, 'Placed width')
+    page_height = _positive(doc.height_mm * sy, 'Placed height')
     local_x, local_y = _rotate(pivot_x, pivot_y, -rotation)
     left = local_x - (bx + ax * w) * sx
     bottom = local_y - (by + ay * h) * sy
     artwork_box = None if bounds is None else (
         left + bx * sx, bottom + by * sy, left + right * sx, bottom + top * sy
     )
-    return Placement(left, bottom, doc.width_mm * sx, doc.height_mm * sy,
+    return Placement(left, bottom, page_width, page_height,
                      rotation, artwork_box, (pivot_x, pivot_y))
 
 

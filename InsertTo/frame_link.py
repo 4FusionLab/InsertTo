@@ -146,7 +146,7 @@ def _batch_edit(sketch):
 
 
 def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, inset_mm=0,
-           x_mm=0, y_mm=0, rotation=0, scale=1, source_curves=None):
+           x_mm=0, y_mm=0, rotation=0, width_factor=1, height_factor=1, scale=1, source_curves=None):
     """Create associative curves and their record in the execute transaction."""
     if mode not in ('fit', 'stretch'):
         raise ValueError('A frame link requires Fit or Stretch.')
@@ -175,6 +175,8 @@ def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, in
                       'pose': _pose(target), 'count': len(added),
                       'options': dict(mode=mode, anchor=anchor, bounds=bounds, inset_mm=inset_mm,
                                       x_mm=x_mm, y_mm=y_mm, rotation=rotation, scale=scale)}
+            if width_factor != 1 or height_factor != 1:
+                record['options'].update(width_factor=width_factor, height_factor=height_factor)
             tokens = [curve.entityToken for curve in added]
             encoded = json.dumps(tokens, separators=(',', ':'))
             if all(tokens) and len(encoded) <= _MAX_INDEX_CHARS:

@@ -7,6 +7,7 @@ import adsk.core
 import adsk.fusion
 
 from . import drag_graphics, frame_link, fusion_import, preview_source, svg_geometry
+from .dimensions import SizeControls
 from .manipulator import TransformControls
 
 
@@ -105,6 +106,8 @@ class _Dialog:
         self.link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
         self.link.tooltip = 'Update the inserted curves when the source frame changes.'
         self.transform = TransformControls(inputs, units)
+        self.sizes = SizeControls(self.transform.group.children, units) if self.link is not None else None
+        self.grips = None
         self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
         self.status.isFullWidth = True
@@ -115,7 +118,11 @@ class _Dialog:
             _listen(command.inputChanged, adsk.core.InputChangedEventHandler, self._changed),
             _listen(command.validateInputs, adsk.core.ValidateInputsEventHandler, self._validate),
             _listen(command.executePreview, adsk.core.CommandEventHandler, self._preview),
-            _listen(command.mouseDragEnd, adsk.core.MouseEventHandler, self._dragged),
+            _listen(command.mouseMove, adsk.core.MouseEventHandler, self.transform.check_angle_origin),
+            _listen(command.mouseDown, adsk.core.MouseEventHandler, self._drag_begin),
+            _listen(command.mouseUp, adsk.core.MouseEventHandler, self._drag_end),
+            _listen(command.mouseDragBegin, adsk.core.MouseEventHandler, self._drag_begin),
+            _listen(command.mouseDragEnd, adsk.core.MouseEventHandler, self._drag_end),
             _listen(command.mouseDrag, adsk.core.MouseEventHandler, self._dragged),
             _listen(command.execute, adsk.core.CommandEventHandler, self._execute),
         ]
@@ -149,6 +156,11 @@ class _Dialog:
     def _changed(self, args):
         changed = args.input.id
         try:
+            if self.sizes is not None and self.sizes.handles(changed):
+                self.preview_error = ''
+                if self.sizes.changed(changed):
+                    self._move_graphics()
+                return
             if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
                                'fitAlignX', 'fitAlignY', 'svgBounds', 'frameInset', 'linkFrame'):
                 if self.transform.handles(changed):
@@ -167,8 +179,27 @@ class _Dialog:
             self.app.log(traceback.format_exc())
             self.preview_error = str(exc)
 
+    def _drag_begin(self, args):
+        if self.grips and not self.grips.dragging:
+            try:
+                values = self.transform.values()
+            except ValueError:
+                return
+            self.grips.dragBegin(args, values)
+
+    def _drag_end(self, args):
+        try:
+            self._dragged(args)
+        finally:
+            if self.grips:
+                self.grips.end()
+
     def _dragged(self, args):
-        if self.transform.read_drag():
+        values = self.grips.drag(args) if self.grips else None
+        if values is not None:
+            if self.transform.apply_drag(values):
+                self._move_graphics()
+        elif self.transform.read_drag():
             self.preview_error = ''
             self._move_graphics()
 
@@ -176,13 +207,24 @@ class _Dialog:
         if self.graphics:
             try:
                 _, target, _ = self._placements()
-                self.graphics.show(target)
+                self._show_preview(target)
                 self._dimensions(target)
             except Exception as exc:
                 self.preview_error = str(exc)
                 self._status(self.preview_error)
 
+    def _show_preview(self, target):
+        from .canvas_grips import CanvasGrips
+
+        self.graphics.show(target)
+        if self.grips is None:
+            self.grips = CanvasGrips(self.app.activeViewport)
+        self.grips.show(self.transform.root, self.transform.plane_basis, target)
+
     def close(self):
+        if self.grips:
+            self.grips.clear()
+            self.grips = None
         if self.graphics:
             self.graphics.clear()
         self.graphics = self.graphics_key = self.graphics_pivot = None
@@ -254,6 +296,15 @@ class _Dialog:
         self._show_alignment(fit_options)
         settings = dict(mode=mode, anchor=anchor, bounds=artwork, inset_mm=inset)
         baseline = svg_geometry.placement(self.document, frame, **settings)
+        if self.sizes is not None:
+            left, bottom, right, top = baseline.selected_box
+            original_w, original_h = self.document.width_mm, self.document.height_mm
+            if artwork is not None:
+                original_w, original_h = artwork[2] - artwork[0], artwork[3] - artwork[1]
+            aspect = original_w / original_h if original_w > 0 and original_h > 0 else None
+            width_factor, height_factor = self.sizes.update(right - left, top - bottom, aspect)
+            if width_factor != 1 or height_factor != 1:
+                settings.update(width_factor=width_factor, height_factor=height_factor)
         dx, dy, angle, scale = self.transform.values()
         settings.update(x_mm=dx, y_mm=dy, rotation=angle, scale=scale)
         target = svg_geometry.placement(self.document, frame, **settings)
@@ -326,7 +377,7 @@ class _Dialog:
         finally:
             if sketch is None and destination is not None and destination.isValid:
                 destination.deleteMe()
-        self.graphics.show(target)
+        self._show_preview(target)
         self._dimensions(target)
 
     def _insert(self, sketch, plane):

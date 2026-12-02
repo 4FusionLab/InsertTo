@@ -43,6 +43,33 @@ class GeometryTests(unittest.TestCase):
         stretch = placement(doc, (-10, -5, 90, 75), 'stretch')
         self.assertEqual((stretch.left_mm, stretch.bottom_mm, stretch.width_mm, stretch.height_mm), (-10, -5, 100, 80))
 
+    def test_width_height_then_uniform_scale_keep_rotated_artwork_anchor(self):
+        doc = document('width="60mm" height="40mm"')
+        for frame, mode, size in (
+            (None, 'original', (30, 10)),
+            ((0, 0, 100, 50), 'fit', (90, 30)),
+            ((0, 0, 100, 50), 'stretch', (90, 40)),
+            ((0, 0, 100, 50), 'original', (30, 10)),
+        ):
+            with self.subTest(frame=frame, mode=mode):
+                options = dict(bounds=(4, 7, 34, 17), inset_mm=5, x_mm=9, y_mm=-3, rotation=.4)
+                baseline = placement(doc, frame, mode, 'top-right', **options)
+                target = placement(doc, frame, mode, 'top-right', **options,
+                                   width_factor=.5, height_factor=3, scale=2)
+                left, bottom, right, top = target.selected_box
+                self.assertAlmostEqual(right - left, size[0])
+                self.assertAlmostEqual(top - bottom, 6 * size[1])
+                self.assertEqual(target.pivot, baseline.pivot)
+                for actual, expected in zip(target.outline[2], baseline.pivot):
+                    self.assertAlmostEqual(actual, expected)
+
+    def test_independent_dimensions_require_positive_finite_factors(self):
+        doc = document('width="50mm" height="20mm"')
+        for key in ('width_factor', 'height_factor'):
+            for value in (0, -1, float('nan'), float('inf'), 1e308):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    placement(doc, None, **{key: value})
+
     def test_all_nine_anchors_including_oversize_svg(self):
         doc = document('width="50mm" height="20mm"')
         for row, y in (('top', 20), ('center', 25), ('bottom', 30)):

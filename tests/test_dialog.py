@@ -28,8 +28,12 @@ class DialogEventsTests(unittest.TestCase):
         module = load_dialog()
         command = Mock()
         command.commandInputs.addSelectionInput.return_value.selectionCount = 0
-        with patch.object(module, '_listen'):
+        with patch.object(module, '_listen'), patch.object(module, 'SizeControls'):
             self.session = module._Dialog(command)
+        self.make_grips = self.enterContext(patch('InsertTo.canvas_grips.CanvasGrips'))
+        self.make_grips.return_value.drag.return_value = None
+        self.session.sizes.update.return_value = (1, 1)
+        self.session.sizes.handles.return_value = False
         self.capture = self.enterContext(patch.object(drag_graphics.DragGraphics, 'capture'))
         self.simple = self.enterContext(patch.object(preview_source, 'simple_curves', return_value=None))
         self.source = self.enterContext(patch.object(fusion_import, 'source_curves'))
@@ -233,3 +237,18 @@ class DialogEventsTests(unittest.TestCase):
         self.source.assert_called_once()
         self.capture.assert_called_once()
         self.assertEqual(self.graphics.show.call_count, 4)
+
+    def test_numeric_size_uses_unrotated_artwork_dimensions_before_final_scale(self):
+        session = self.session
+        session.frame.selectionCount = 0
+        session.extent.selectedItem.index = 1
+        session.artwork_bounds = (2, 1, 12, 6)
+        session.sizes.update.return_value = (3, 4)
+        session.transform.values.return_value = (15, -4, 0.6, 2)
+        _, target, settings = session._placements()
+        session.sizes.update.assert_called_once_with(10, 5, 2)
+        self.assertEqual(target.pivot, (15, -4))
+        left, bottom, right, top = target.selected_box
+        self.assertAlmostEqual(right - left, 60)
+        self.assertAlmostEqual(top - bottom, 40)
+        self.assertEqual(settings['scale'], 2)

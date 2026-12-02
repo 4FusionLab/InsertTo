@@ -120,6 +120,25 @@ class BulkSketchEdits(unittest.TestCase):
         self.assertEqual(record['count'], 411)
         self.assertNotIn('source_curves', record['options'])
 
+    def test_resized_frame_reapplies_stored_axis_factors_and_loads_legacy_links(self):
+        drawing = SimpleNamespace(width_mm=20, height_mm=30)
+        frame = (0, 0, 80, 60)
+        settings = dict(mode='stretch', anchor='top-right', width_factor=.5, height_factor=1.5, scale=2)
+        target = geo.placement(drawing, frame, **settings)
+        spline = Mock(entityToken='new')
+        self.sketch.sketchCurves.sketchFixedSplines.addByNurbsCurve.return_value = spline
+        with patch.object(links, '_matrix'), patch.object(links, '_frame_reference', return_value={}):
+            links.insert(self.sketch, drawing, target, [], source_curves=[Mock()], **settings)
+        attr = SimpleNamespace(parent=self.sketch, value=self.sketch.attributes.add.call_args.args[2])
+        with patch.object(links, '_resolve_frame', return_value=(0, 0, 100, 90)):
+            record, resized = links._changed(Mock(), attr)
+            self.assertEqual((resized.width_mm, resized.height_mm), (100, 270))
+            self.assertEqual(resized.pivot, (100, 90))
+            del record['options']['width_factor'], record['options']['height_factor']
+            attr.value = json.dumps(record)
+            _, legacy = links._changed(Mock(), attr)
+            self.assertEqual((legacy.width_mm, legacy.height_mm), (200, 180))
+
     def test_bulk_edit_restores_marker_on_failure(self):
         with self.assertRaisesRegex(ValueError, 'invalid curve'):
             with links._batch_edit(self.sketch):
