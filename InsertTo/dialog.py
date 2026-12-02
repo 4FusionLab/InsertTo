@@ -6,7 +6,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-from . import fusion_import, svg_geometry
+from . import drag_graphics, frame_link, fusion_import, preview_source, svg_geometry
 from .manipulator import TransformControls
 
 
@@ -24,11 +24,13 @@ _ALIGN_VERTICAL = (('Top', 'top-center'), ('Center', 'center'), ('Bottom', 'bott
 
 
 def _show(control, visible):
+    with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_show",file=out)
     if control.isVisible != visible:
         control.isVisible = visible
 
 
 def _icon_list(inputs, id_, label, choices, default):
+    with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_icon_list",file=out)
     control = inputs.addDropDownCommandInput(
         id_, label, adsk.core.DropDownStyles.LabeledIconDropDownStyle
     )
@@ -38,8 +40,10 @@ def _icon_list(inputs, id_, label, choices, default):
 
 
 def _listen(event, base, callback):
+    with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_listen",file=out)
     class Handler(base):
         def notify(self, args):
+            with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/notify",file=out)
             callback(args)
 
     handler = Handler()
@@ -49,6 +53,7 @@ def _listen(event, base, callback):
 
 class _Dialog:
     def __init__(self, command):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/__init__",file=out)
         self.app = adsk.core.Application.get()
         self.design = adsk.fusion.Design.cast(self.app.activeProduct)
         self.owner_document = self.app.activeDocument
@@ -59,6 +64,10 @@ class _Dialog:
         self.artwork_bounds = None
         self.file_error = ''
         self.preview_error = ''
+
+        self.graphics = None
+        self.graphics_key = None
+        self.graphics_pivot = None
 
         command.isExecutedWhenPreEmpted = False
         command.okButtonText = 'Insert'
@@ -115,10 +124,12 @@ class _Dialog:
         ]
 
     def _status(self, message):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_status",file=out)
         if self.status.text != message:
             self.status.text = message
 
     def _choose_file(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_choose_file",file=out)
         picker = self.app.userInterface.createFileDialog()
         picker.title = 'Insert SVG'
         picker.filter = 'Scalable Vector Graphics (*.svg)'
@@ -139,6 +150,7 @@ class _Dialog:
         return True
 
     def _changed(self, args):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_changed",file=out)
         changed = args.input.id
         try:
             if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
@@ -146,7 +158,7 @@ class _Dialog:
                 if self.transform.handles(changed):
                     self.preview_error = ''
                     if self.transform.changed(changed):
-                        self.command.doExecutePreview()
+                        self._move_graphics()
                 return
             if changed == 'svgFile' and not self._choose_file():
                 return
@@ -160,16 +172,36 @@ class _Dialog:
             self.preview_error = str(exc)
 
     def _dragged(self, args):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_dragged",file=out)
         if self.transform.read_drag():
             self.preview_error = ''
-            self.command.doExecutePreview()
+            self._move_graphics()
+
+    def _move_graphics(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_move_graphics",file=out)
+        if self.graphics:
+            try:
+                _, target, _ = self._placements()
+                self.graphics.show(target)
+                self._dimensions(target)
+            except Exception as exc:
+                self.preview_error = str(exc)
+                self._status(self.preview_error)
+
+    def close(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/close",file=out)
+        if self.graphics:
+            self.graphics.clear()
+        self.graphics = self.graphics_key = self.graphics_pivot = None
 
     def _mode(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_mode",file=out)
         if not self.frame.selectionCount:
             return 'original'
         return _MODES[self.scaling.selectedItem.index][1]
 
     def _show_target_controls(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_show_target_controls",file=out)
         has_frame = bool(self.frame.selectionCount)
         has_plane = bool(self.plane.selectionCount)
         # Keep both available when starting outside a sketch. Once chosen, the
@@ -181,11 +213,13 @@ class _Dialog:
         _show(self.link, has_frame and self._mode() in ('fit', 'stretch'))
 
     def _show_alignment(self, fit_options):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_show_alignment",file=out)
         _show(self.anchor, bool(self.frame.selectionCount) and self._mode() == 'original')
         _show(self.fit_x, bool(fit_options and 'center-left' in fit_options))
         _show(self.fit_y, bool(fit_options and 'top-center' in fit_options))
 
     def _destination(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_destination",file=out)
         if self.document is None:
             raise ValueError(self.file_error or 'Choose an SVG file.')
         if not self.design or not self.design.isValid or self.app.activeDocument != self.owner_document:
@@ -209,9 +243,11 @@ class _Dialog:
         return None, plane
 
     def _use_artwork(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_use_artwork",file=out)
         return self.extent.selectedItem.index == 1
 
     def _placements(self):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_placements",file=out)
         frame = self.bounds if self.frame.selectionCount else None
         mode = self._mode()
         artwork = self.artwork_bounds if self._use_artwork() else None
@@ -237,11 +273,13 @@ class _Dialog:
         return baseline, target, settings
 
     def _dimensions(self, target):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_dimensions",file=out)
         left, bottom, right, top = target.selected_box
         self._status(f'SVG page   {self.document.width_mm:.6g} × {self.document.height_mm:.6g} mm\n'
                      f'Insert   {right - left:.6g} × {top - bottom:.6g} mm')
 
     def _validate(self, args):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_validate",file=out)
         try:
             self._show_target_controls()
             self._destination()
@@ -266,22 +304,56 @@ class _Dialog:
             args.areInputsValid = False
             self._status(str(exc))
 
-    def _insert(self, sketch, plane, preview):
+    def _linked(self, settings):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_linked",file=out)
+        return self.frame.selectionCount and self.link.value and settings['mode'] in ('fit', 'stretch')
+
+    def _preview_graphics(self, sketch, plane):
+        # Keep the SVG in its own coordinate system. Frame and Transform
+        # changes then affect only the graphics matrix and the outline.
+        key = (self.document, sketch, plane)
+        destination = sketch
+        try:
+            if self.graphics is None or self.graphics_key != key:
+                self.close()
+                destination = fusion_import.sketch_for_target(self.design, sketch, plane)
+                source = svg_geometry.Placement(0, 0, self.document.width_mm, self.document.height_mm)
+                curves = preview_source.simple_curves(self.document)
+                if curves is None:
+                    curves = fusion_import.source_curves(destination, self.document)
+                self.graphics = drag_graphics.DragGraphics.capture(destination, curves, source)
+                self.graphics_key = key
+            if self._use_artwork() and self.artwork_bounds is None:
+                self.artwork_bounds = self.graphics.artwork_bounds()
+            baseline, target, _ = self._placements()
+            if baseline.pivot != self.graphics_pivot:
+                if destination is None:
+                    destination = fusion_import.sketch_for_target(self.design, sketch, plane)
+                self.transform.position(destination, baseline.pivot)
+                self.graphics_pivot = baseline.pivot
+            outline = None
+            if not self.frame.selectionCount:
+                outline = (self.artwork_bounds if self._use_artwork() else
+                           (0, 0, self.document.width_mm, self.document.height_mm))
+            self.graphics.set_outline(outline)
+        finally:
+            if sketch is None and destination is not None and destination.isValid:
+                destination.deleteMe()
+        self.graphics.show(target)
+        self._dimensions(target)
+
+    def _insert(self, sketch, plane):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_insert",file=out)
         destination = fusion_import.sketch_for_target(self.design, sketch, plane)
         try:
             if self._use_artwork() and self.artwork_bounds is None:
                 self.artwork_bounds = fusion_import.measure_artwork(destination, self.document)
-            baseline, target, settings = self._placements()
-            if preview:
-                self.transform.position(destination, baseline.pivot)
-            frame = self.bounds if self.frame.selectionCount else None
-            if frame and self.link.value and settings['mode'] in ('fit', 'stretch'):
-                from . import frame_link
-
+            _, target, settings = self._placements()
+            if self._linked(settings):
                 entities = [self.frame.selection(i).entity for i in range(self.frame.selectionCount)]
                 frame_link.insert(destination, self.document, target, entities, **settings)
             else:
-                fusion_import.import_svg(destination, self.document, target, frame)
+                fusion_import.import_svg(destination, self.document, target, self.bounds)
             self._dimensions(target)
         except Exception:
             if sketch is None and destination.isValid:
@@ -289,26 +361,30 @@ class _Dialog:
             raise
 
     def _preview(self, args):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_preview",file=out)
         args.isValidResult = False
         try:
             sketch, plane = self._destination()
         except Exception as exc:
             self._status(str(exc))
             self.transform.hide()
+            self.close()
             return
         try:
-            self._insert(sketch, plane, preview=True)
+            self._preview_graphics(sketch, plane)
             self.preview_error = ''
-            # Fusion owns the preview transaction and rolls it back on change or Cancel.
-            args.isValidResult = True
         except Exception as exc:
             self.app.log(traceback.format_exc())
+            self.close()
             self.preview_error = f'Preview failed. {exc}'
             self._status(self.preview_error)
 
     def _execute(self, args):
+        with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/_execute",file=out)
         try:
-            self._insert(*self._destination(), preview=False)
+            self.close()
+            self.transform.read_drag()
+            self._insert(*self._destination())
         except Exception as exc:
             self.app.log(traceback.format_exc())
             args.executeFailed = True
@@ -317,4 +393,5 @@ class _Dialog:
 
 def attach(command):
     """Return the command session. Its owner retains it until command.destroy."""
+    with open("/tmp/insertto-drag-detailed.log","a") as out: print("dialog.py/attach",file=out)
     return _Dialog(command)

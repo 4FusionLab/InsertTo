@@ -7,8 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import InsertTo
-from InsertTo import fusion_import, svg_geometry
+from InsertTo import drag_graphics, frame_link, fusion_import, preview_source, svg_geometry
 
 
 def load_dialog():
@@ -27,7 +26,14 @@ def load_dialog():
 class DialogEventsTests(unittest.TestCase):
     def setUp(self):
         module = load_dialog()
-        self.session = module._Dialog.__new__(module._Dialog)
+        command = Mock()
+        command.commandInputs.addSelectionInput.return_value.selectionCount = 0
+        with patch.object(module, '_listen'):
+            self.session = module._Dialog(command)
+        self.capture = self.enterContext(patch.object(drag_graphics.DragGraphics, 'capture'))
+        self.simple = self.enterContext(patch.object(preview_source, 'simple_curves', return_value=None))
+        self.source = self.enterContext(patch.object(fusion_import, 'source_curves'))
+        self.graphics = self.capture.return_value
         self.session.app = Mock()
         self.session.design = Mock(isValid=True)
         self.session.owner_document = self.session.app.activeDocument
@@ -56,7 +62,7 @@ class DialogEventsTests(unittest.TestCase):
     def test_cancel_file_picker_preserves_failed_preview_and_chosen_file(self):
         self.session.bounds = fusion_import.Frame((0, 0, 20, 10), 0)
         args = SimpleNamespace()
-        with patch.object(fusion_import, 'import_svg', side_effect=ValueError('No curves.')):
+        with patch.object(fusion_import, 'source_curves', side_effect=ValueError('No curves.')):
             self.session._preview(args)
         self.assertFalse(args.isValidResult)
         previous = self.session.document
@@ -75,8 +81,8 @@ class DialogEventsTests(unittest.TestCase):
             args = SimpleNamespace()
             self.session.frame.selection.return_value.entity = 'first profile'
             self.session._preview(args)
-            self.assertTrue(args.isValidResult)
-            self.assertIs(insert.call_args.args[-1], first)
+            self.assertFalse(args.isValidResult)
+            self.assertEqual(self.graphics.show.call_args.args[0], svg_geometry.Placement(0, 0, 20, 10))
 
             self.session.frame.selectionCount = 0
             self.changed('frame')
@@ -88,12 +94,15 @@ class DialogEventsTests(unittest.TestCase):
             self.session.frame.selection.return_value.entity = 'second profile'
             self.changed('frame')
             self.session._preview(args)
-            preview = insert.call_args
-            self.assertTrue(args.isValidResult)
-            self.assertIs(preview.args[-1], second)
-            self.assertEqual(preview.args[-2], svg_geometry.Placement(30, 40, 60, 30))
-            self.session._execute(args)  # Fallback if Fusion requests explicit execution.
-            self.assertEqual(insert.call_args, preview)
+            self.assertFalse(args.isValidResult)
+            preview = self.graphics.show.call_args.args[0]
+            self.assertEqual(preview, svg_geometry.Placement(30, 40, 60, 30))
+            self.capture.assert_called_once()
+            self.graphics.clear.assert_not_called()
+            self.session._execute(args)
+            self.assertEqual(insert.call_args.args, (
+                self.session.sketch, self.session.document, preview, second
+            ))
             self.assertEqual([call.args[1] for call in bounds.call_args_list],
                              [['first profile'], ['second profile']])
 
@@ -103,19 +112,42 @@ class DialogEventsTests(unittest.TestCase):
         session.extent.selectedItem.index = 1
         session.frame.selectionCount = 0
         args = SimpleNamespace()
-        with patch.object(fusion_import, 'measure_artwork', return_value=(2, 1, 12, 8)) as measure, \
+        with patch.object(self.graphics, 'artwork_bounds', return_value=(2, 1, 12, 8)) as measure, \
                 patch.object(fusion_import, 'import_svg') as insert:
             session._validate(args)
             self.assertTrue(args.areInputsValid)
             measure.assert_not_called()
             session._preview(args)
-            self.assertTrue(args.isValidResult)
-            self.assertEqual(insert.call_args.args[2].selected_box, (-5, -3.5, 5, 3.5))
+            self.assertFalse(args.isValidResult)
+            self.assertEqual(self.graphics.show.call_args.args[0].selected_box, (-5, -3.5, 5, 3.5))
+            insert.assert_not_called()
             session.transform.values.return_value = (4, 6, 0, 2)
             session._preview(args)
-            self.assertEqual(insert.call_args.args[2].selected_box, (-6, -1, 14, 13))
-            measure.assert_called_once_with(session.sketch, session.document)
+            self.assertEqual(self.graphics.show.call_args.args[0].selected_box, (-6, -1, 14, 13))
+            self.capture.assert_called_once()
+            insert.assert_not_called()
+            measure.assert_called_once_with()
+            self.graphics.set_outline.assert_called_with((2, 1, 12, 8))
             self.assertEqual(session.transform.position.call_args.args[1], (0, 0))
+
+    def test_mouse_drag_updates_cached_graphics_without_another_command_preview(self):
+        session = self.session
+        session.frame.selectionCount = 0
+        args = SimpleNamespace()
+        with patch.object(fusion_import, 'import_svg') as insert:
+            session._preview(args)
+            self.source.assert_called_once_with(session.sketch, session.document)
+            session.transform.read_drag.return_value = True
+            for x in range(1, 21):
+                session.transform.values.return_value = (x, -2, 0, 1)
+                session._dragged(args)
+            insert.assert_not_called()
+            self.capture.assert_called_once()
+            session.command.doExecutePreview.assert_not_called()
+            self.assertEqual(self.graphics.show.call_args.args[0].selected_box, (10, -7, 30, 3))
+            self.graphics.clear.assert_not_called()
+            session.close()
+            self.graphics.clear.assert_called_once()
 
     def test_fit_alignment_follows_available_space_and_inset(self):
         session = self.session
@@ -145,7 +177,7 @@ class DialogEventsTests(unittest.TestCase):
         args = SimpleNamespace()
         with patch.object(fusion_import, 'validate_plane'), \
                 patch.object(fusion_import, 'sketch_for_target') as create, \
-                patch.object(fusion_import, 'import_svg', side_effect=ValueError('No curves.')):
+                patch.object(fusion_import, 'source_curves', side_effect=ValueError('No curves.')):
             self.changed('targetPlane')
             self.assertFalse(session.frame.isVisible)
             session._validate(args)
@@ -166,21 +198,37 @@ class DialogEventsTests(unittest.TestCase):
         session.link.value = True
         session.transform.values.return_value = (2, 5, 0.3, 1.2)
         args = SimpleNamespace()
-        with patch.object(InsertTo, 'frame_link', create=True) as link, \
+        with patch.object(preview_source, 'simple_curves', return_value=[Mock()]) as source, \
+                patch.object(frame_link, 'insert') as link, \
                 patch.object(fusion_import, 'import_svg') as plain:
             session._preview(args)
-            self.assertTrue(args.isValidResult)
+            self.assertFalse(args.isValidResult)
             plain.assert_not_called()
-            sketch, doc, target, entities = link.insert.call_args.args
-            settings = link.insert.call_args.kwargs
+            link.assert_not_called()
+            session.transform.values.return_value = (4, 5, 0.3, 1.2)
+            session._preview(args)
+            source.assert_called_once()
+            self.capture.assert_called_once()
+            session._execute(args)
+            sketch, doc, target, entities = link.call_args.args
+            self.assertEqual(target, self.graphics.show.call_args.args[0])
+            settings = link.call_args.kwargs
             self.assertEqual(settings, dict(mode='fit', anchor='bottom-center', bounds=None,
-                                            inset_mm=1., x_mm=2, y_mm=5, rotation=0.3, scale=1.2))
+                                            inset_mm=1., x_mm=4, y_mm=5, rotation=0.3, scale=1.2))
             self.assertIs(sketch, session.sketch)
             self.assertEqual(entities, [session.frame.selection(0).entity])
             self.assertEqual(target, svg_geometry.placement(doc, session.bounds, **settings))
 
-            session.scaling.selectedItem.index = 2
+    def test_scaling_alignment_and_inset_reuse_page_geometry(self):
+        session = self.session
+        session.bounds = fusion_import.Frame((0, 0, 30, 40))
+        args = SimpleNamespace()
+        session._preview(args)
+        for mode, inset in ((1, 0), (0, 0.1), (2, 0.1)):
+            session.scaling.selectedItem.index = mode
+            session.inset.value = inset
+            self.changed('scale')
             session._preview(args)
-            self.assertTrue(args.isValidResult)
-            plain.assert_called_once()
-            link.insert.assert_called_once()
+        self.source.assert_called_once()
+        self.capture.assert_called_once()
+        self.assertEqual(self.graphics.show.call_count, 4)

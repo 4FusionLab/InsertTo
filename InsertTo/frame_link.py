@@ -91,20 +91,8 @@ def _resolve_frame(design, sketch, reference):
 
 
 def _source_geometry(sketch, doc):
-    component = sketch.parentComponent
-    scratch = component.sketches.addWithoutEdges(component.xYConstructionPlane)
-    try:
-        page = svg_geometry.Placement(0, 0, doc.width_mm, doc.height_mm)
-        fusion_import._insert_curves(scratch, doc, page)
-        result = []
-        for curve in scratch.sketchCurves:
-            if not curve.isConstruction:
-                geometry = curve.geometry
-                result.append(geometry if geometry.objectType == 'adsk::core::NurbsCurve3D'
-                              else geometry.asNurbsCurve)
-        return result
-    finally:
-        scratch.deleteMe()
+    return [g if g.objectType == 'adsk::core::NurbsCurve3D' else g.asNurbsCurve
+            for g in fusion_import.source_curves(sketch, doc)]
 
 
 def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, inset_mm=0,

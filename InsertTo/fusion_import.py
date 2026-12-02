@@ -258,6 +258,18 @@ def _insert_curves(sketch, doc, target):
             raise ValueError('Fusion found no importable sketch curves in the SVG.')
 
 
+def source_curves(sketch, doc):
+    """Import once at physical size and return independent page-local curves."""
+    component = sketch.parentComponent
+    scratch = component.sketches.addWithoutEdges(component.xYConstructionPlane)
+    try:
+        page = svg_geometry.Placement(0, 0, doc.width_mm, doc.height_mm)
+        _insert_curves(scratch, doc, page)
+        return [curve.geometry for curve in scratch.sketchCurves if not curve.isConstruction]
+    finally:
+        scratch.deleteMe()
+
+
 def measure_artwork(sketch, doc):
     """Measure only imported paths at 1:1, in mm relative to the SVG page."""
     import adsk.fusion

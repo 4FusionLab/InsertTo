@@ -316,16 +316,14 @@ def _arc_cubics(start, end, values):
     return commands
 
 
-def _expand_arcs(data):
-    """Expand only arcs, preserving SVG implicit commands and shorthand semantics."""
+def path_commands(data):
+    """Yield explicit SVG path commands, expanding implicit groups after moveto."""
     cursor = 0
-    current = origin = (0, 0)
-    command, previous = '', ''
-    output = []
+    command = ''
     while True:
         cursor = _PATH_SEPARATORS.match(data, cursor).end()
         if cursor == len(data):
-            return ' '.join(output)
+            return
         if data[cursor] in _PATH_COMMANDS:
             command = data[cursor]
             cursor += 1
@@ -333,8 +331,8 @@ def _expand_arcs(data):
             raise ValueError('Invalid SVG path command.')
         op = command.upper()
         if op == 'Z':
-            output.append('Z')
-            current, command, previous = origin, '', 'Z'
+            yield command, []
+            command = ''
             continue
         values = []
         for index in range(_PATH_ARITY[op]):
@@ -351,6 +349,22 @@ def _expand_arcs(data):
                     raise ValueError('Invalid SVG path coordinate.')
                 values.append(float(number[0]))
                 cursor = number.end()
+        yield command, values
+        if op == 'M':
+            command = 'l' if command.islower() else 'L'
+
+
+def _expand_arcs(data):
+    """Expand only arcs, preserving SVG implicit commands and shorthand semantics."""
+    current = origin = (0, 0)
+    previous = ''
+    output = []
+    for command, values in path_commands(data):
+        op = command.upper()
+        if op == 'Z':
+            output.append('Z')
+            current, previous = origin, 'Z'
+            continue
         relative = command.islower()
         x, y = current
         if op == 'H':
@@ -369,8 +383,8 @@ def _expand_arcs(data):
             output.append(command + ' '.join(map(_format, values)))
         if op == 'M':
             origin = end
-            command = 'l' if relative else 'L'
         current, previous = end, op
+    return ' '.join(output)
 
 
 def _resolve_shape_lengths(element, viewport, nonuniform):
