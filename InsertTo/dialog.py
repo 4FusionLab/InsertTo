@@ -413,6 +413,7 @@ class _Dialog:
             self.preview_error = ''
         except Exception as exc:
             self.app.log(traceback.format_exc())
+            self.transform.hide()
             self.close()
             self.preview_error = f'Preview failed. {exc}'
             self._status(self.preview_error)

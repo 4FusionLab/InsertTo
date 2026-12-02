@@ -69,6 +69,8 @@ class DialogEventsTests(unittest.TestCase):
         with patch.object(fusion_import, 'source_curves', side_effect=ValueError('No curves.')):
             self.session._preview(args)
         self.assertFalse(args.isValidResult)
+        self.session.transform.hide.assert_called_once()
+        self.make_grips.assert_not_called()
         previous = self.session.document
         self.changed('svgFile')  # The picker did not return DialogOK.
         self.assertIs(self.session.document, previous)

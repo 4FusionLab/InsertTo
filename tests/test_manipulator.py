@@ -48,6 +48,24 @@ class TransformTests(unittest.TestCase):
         self.sketch.sketchToModelSpace.side_effect = lambda p: Coordinates(5, 6 + p.x, 7 + p.y)
         self.t.position(self.sketch, (10, 20))
 
+    def test_before_first_preview_no_native_handles_exist(self):
+        inputs = Mock()
+        controls = self.module.TransformControls(inputs, 'mm')
+        controls.hide()
+        controls.check_angle_origin()
+        self.assertEqual(controls.values(), (0., 0., 0., 1.))
+        children = inputs.addGroupCommandInput.return_value.children
+        children.addDistanceValueCommandInput.assert_not_called()
+        children.addAngleValueCommandInput.assert_not_called()
+
+    def test_hide_disables_native_handles_and_reshow_restores_them(self):
+        fields = self.t.fields[:3]
+        self.t.hide()
+        self.assertTrue(all(not f.isEnabled and not f.isVisible for f in fields))
+        self.t.position(self.sketch, (10, 20))
+        self.assertTrue(all(f.isEnabled and f.isVisible for f in fields))
+        self.assertEqual(self.t.fields[:3], fields)
+
     def test_positions_use_root_basis_at_nonzero_sketch_pivot(self):
         x, y, angle, _ = self.t.fields
         self.assertIs(self.t.root, self.design.rootComponent)

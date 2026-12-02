@@ -10,6 +10,14 @@ class TransformControls:
         self.group = inputs.addGroupCommandInput('transformGroup', 'Transform')
         self.group.isVisible = False
         self.group.isExpanded = True
+        self.fields = []
+        self.root = self.plane_basis = self._pivot = None
+        self._last_values = (0., 0., 0., 1.)
+        self._updating = False
+        self._angle_origin = None
+
+    def _create_fields(self):
+        # Fusion draws native manipulators even when their parent group is hidden.
         children = self.group.children
         real = adsk.core.ValueInput.createByReal
         # The distance and angle controls display the active document units.
@@ -24,15 +32,13 @@ class TransformControls:
         self.fields[-1].minimumValue = 0
         self.fields[-1].isMinimumLimited = True
         self.fields[-1].isMinimumInclusive = False
-        self.root = self.plane_basis = self._pivot = None
-        self._last_values = (0., 0., 0., 1.)
-        self._updating = False
-        self._angle_origin = None
 
     def handles(self, input_id):
         return not self._updating and any(field.id == input_id for field in self.fields)
 
     def values(self):
+        if not self.fields:
+            return self._last_values
         if not all(f.isValidExpression for f in self.fields):
             raise ValueError('Enter valid Transform distances, angle and scale.')
         x, y, angle, scale = (f.value for f in self.fields)
@@ -119,6 +125,8 @@ class TransformControls:
         self._updating = True
         try:
             self.root, self.plane_basis, self._pivot = root, basis, pivot
+            if not self.fields:
+                self._create_fields()
             values = self.values()
             self.group.isVisible = True
             for field in self.fields[:3]:
@@ -149,4 +157,8 @@ class TransformControls:
             self._updating = False
 
     def hide(self):
-        self.group.isVisible = False
+        if self.group.isVisible:
+            for field in self.fields[:3]:
+                field.isEnabled = False
+                field.isVisible = False
+            self.group.isVisible = False
