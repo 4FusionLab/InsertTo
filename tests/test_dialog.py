@@ -115,8 +115,9 @@ class DialogEventsTests(unittest.TestCase):
         session = self.session
         session.frame.selectionCount = 0
         session.transform.values.return_value = (25., 0., 0., 1.)
-        session.transform.reset.side_effect = lambda: setattr(session.transform.values, 'return_value',
-                                                             (0., 0., 0., 1.))
+        session.transform.start_at_anchor.side_effect = lambda: setattr(
+            session.transform.values, 'return_value', (0., 0., 0., 1.)
+        )
         args = SimpleNamespace()
         session._preview(args)
         self.assertEqual(self.graphics.show.call_args.args[0].pivot, (25, 0))
@@ -125,18 +126,10 @@ class DialogEventsTests(unittest.TestCase):
             session.frame.selectionCount = 1
             session.frame.selection.return_value.entity = 'frame'
             session._preview(args)
-            session.transform.reset.assert_called_once_with()
+            session.transform.start_at_anchor.assert_called_once_with()
             self.assertEqual(self.graphics.show.call_args.args[0].selected_box, (30, 40, 90, 70))
             self.changed('frame')
-            session.transform.reset.assert_called_once_with()
-
-    def test_reset_all_requests_a_preview_after_restoring_size_and_pose(self):
-        self.session.graphics_pivot = (10, 20)
-        self.changed('resetTransform')
-        self.session.sizes.reset.assert_called_once_with()
-        self.session.transform.reset.assert_called_once_with()
-        self.session.command.doExecutePreview.assert_called_once_with()
-        self.assertIsNone(self.session.graphics_pivot)
+            session.transform.start_at_anchor.assert_called_once_with()
 
 
     def test_artwork_measurement_is_transactional_and_cached_across_transforms(self):
@@ -268,7 +261,7 @@ class DialogEventsTests(unittest.TestCase):
             settings = link.call_args.kwargs.copy()
             self.assertIs(settings.pop('source_curves'), source.return_value)
             self.assertEqual(settings, dict(mode='fit', anchor='bottom-center', bounds=None,
-                                            inset_mm=1., x_mm=4, y_mm=5, rotation=0.3, scale=1.2))
+                                            inset_mm=1., x_mm=4, y_mm=5, rotation=0.3, scale=1.))
             self.assertIs(sketch, session.sketch)
             self.assertEqual(entities, [session.frame.selection(0).entity])
             self.assertEqual(target, svg_geometry.placement(doc, session.bounds, **settings))
@@ -301,3 +294,26 @@ class DialogEventsTests(unittest.TestCase):
         self.assertAlmostEqual(right - left, 60)
         self.assertAlmostEqual(top - bottom, 40)
         self.assertEqual(settings['scale'], 2)
+
+    def test_only_original_size_uses_manual_dimensions_and_scale(self):
+        session = self.session
+        session.bounds = fusion_import.Frame((0, 0, 80, 60))
+        session.sizes.update.return_value = (2, 3)
+        session.transform.values.return_value = (4, 5, 0.3, 1.5)
+        for index, expected in ((0, (80, 40)), (1, (80, 60))):
+            session.scaling.selectedItem.index = index
+            self.changed('scale')
+            _, target, settings = session._placements()
+            self.assertEqual((target.width_mm, target.height_mm), expected)
+            self.assertEqual(target.rotation, 0.3)
+            self.assertEqual(target.pivot, (44, 35))
+            self.assertEqual(settings['scale'], 1)
+            session.sizes.set_visible.assert_called_with(False)
+            session.transform.show_scale.assert_called_with(False)
+        session.sizes.update.assert_not_called()
+        session.scaling.selectedItem.index = 2
+        self.changed('scale')
+        _, target, _ = session._placements()
+        self.assertEqual((target.width_mm, target.height_mm), (60, 45))
+        session.sizes.set_visible.assert_called_with(True)
+        session.transform.show_scale.assert_called_with(True)

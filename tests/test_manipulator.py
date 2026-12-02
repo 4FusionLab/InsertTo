@@ -218,7 +218,7 @@ class TriadTests(unittest.TestCase):
         self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 9.5, 9.6))
         self.assertEqual(self.t.values()[3], 1.5)
 
-    def test_reset_hides_stale_pose_before_reanchor_and_can_reset_one_axis_in_place(self):
+    def test_new_anchor_discards_the_old_native_pose_before_repositioning(self):
         triad = self.t.triad
         self.t.position(self.sketch, (10, 20))
         self.t.apply_position()
@@ -228,15 +228,22 @@ class TriadTests(unittest.TestCase):
         triad.lastChangeMade = 14
         triad.xYPlaneScaleFactor = 1.5
         self.assertTrue(self.t.read_drag())
-        self.t.reset((0,))
-        self.assertEqual(self.t.values(), (0, 10, 0, 1.5))
-        self.assertTrue(self.t.position(self.sketch, (10, 20)))
-        self.t.apply_position()
-        self.assertEqual(triad.xTranslationExpression, '0')
-        self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 7, 10))
-        self.t.reset()
+        self.t.start_at_anchor()
         self.assertEqual(self.t.values(), (0, 0, 0, 1))
         self.t.position(self.sketch, (40, 60))
         self.t.apply_position()
         self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 10, 13))
         self.assertEqual(triad.xYPlaneScaleFactorExpression, '1')
+
+    def test_hidden_scale_handle_does_not_read_an_old_native_scale_event(self):
+        triad = self.t.triad
+        self.t.position(self.sketch, (10, 20))
+        self.t.apply_position()
+        self.t.show_scale(False)
+        triad.lastChangeMade = 14
+        triad.xYPlaneScaleFactor = 3
+        self.assertFalse(self.t.read_drag())
+        self.assertFalse(triad.isXYPlaneScalingVisible)
+        self.t.show_scale(True)
+        self.assertTrue(triad.isXYPlaneScalingVisible)
+        self.assertEqual(triad.xYPlaneScaleFactorExpression, '1.0')

@@ -23,7 +23,6 @@ _ANCHORS = (
 
 _ALIGN_HORIZONTAL = (('Left', 'center-left'), ('Center', 'center'), ('Right', 'center-right'))
 _ALIGN_VERTICAL = (('Top', 'top-center'), ('Center', 'center'), ('Bottom', 'bottom-center'))
-_RESET_FIELDS = ('X Distance', 'Y Distance', 'Z Angle', 'Scale Plane XY')
 
 
 def _show(control, visible):
@@ -116,16 +115,6 @@ class _Dialog:
             children = self.transform.group.children
             self.sizes = SizeControls(children, units)
             self.transform.create_fields()
-            reset_all = children.addBoolValueInput('resetTransform', '', False, '', False)
-            reset_all.text = 'Reset all'
-            reset_all.isFullWidth = True
-            reset_all.tooltip = 'Restore the size and Transform values for the current placement.'
-            self.reset_field = children.addDropDownCommandInput(
-                'resetTransformField', 'Reset field', adsk.core.DropDownStyles.TextListDropDownStyle
-            )
-            self.reset_field.listItems.add('Choose…', True)
-            for name in _RESET_FIELDS:
-                self.reset_field.listItems.add(name, False)
         self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
         self.status.isFullWidth = True
@@ -181,21 +170,9 @@ class _Dialog:
     def _changed(self, args):
         changed = args.input.id
         try:
-            if changed == 'resetTransform':
-                self.sizes.reset()
-                self._reset_pose()
-                self.command.doExecutePreview()
-                return
-            if changed == 'resetTransformField':
-                index = self.reset_field.selectedItem.index
-                if index:
-                    self.reset_field.listItems.item(0).isSelected = True
-                    self._reset_pose((index - 1,))
-                    self.command.doExecutePreview()
-                return
             if self.sizes is not None and self.sizes.handles(changed):
                 self.preview_error = ''
-                if self.sizes.changed(changed):
+                if self._mode() == 'original' and self.sizes.changed(changed):
                     self._move_graphics()
                 return
             if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
@@ -210,26 +187,21 @@ class _Dialog:
             if changed in ('frame', 'targetPlane'):
                 self.bounds = None
                 self.frame_sketch = None
+            if changed in ('frame', 'targetPlane', 'scale'):
                 self._show_target_controls()
             self.preview_error = ''
         except Exception as exc:
             self.app.log(traceback.format_exc())
             self.preview_error = str(exc)
 
-    def _reset_pose(self, axes=None):
-        if axes is None:
-            self.transform.reset()
-        else:
-            self.transform.reset(axes)
-        self.graphics_pivot = None
-        self.preview_error = ''
-
     def _sync_target_selection(self):
         selected = tuple(tuple(control.selection(i).entity for i in range(control.selectionCount))
                          for control in (self.frame, self.plane))
         if self._selected_target is not None and selected != self._selected_target:
             self.bounds = self.frame_sketch = None
-            self._reset_pose()
+            self.transform.start_at_anchor()
+            self.graphics_pivot = None
+            self.preview_error = ''
         self._selected_target = selected
 
     def _dragged(self, _args):
@@ -285,6 +257,10 @@ class _Dialog:
         _show(self.scaling, has_frame)
         _show(self.inset, has_frame)
         _show(self.link, has_frame and self._mode() in ('fit', 'stretch'))
+        if self.sizes is not None:
+            original = self._mode() == 'original'
+            self.sizes.set_visible(original)
+            self.transform.show_scale(original)
 
     def _show_alignment(self, fit_options):
         _show(self.anchor, bool(self.frame.selectionCount) and self._mode() == 'original')
@@ -345,7 +321,7 @@ class _Dialog:
             x0, y0, x1, y1 = self.artwork_bounds
             settings['free_pivot'] = ((x0 + x1) / 2, (y0 + y1) / 2)
         baseline = svg_geometry.placement(self.document, frame, **settings)
-        if self.sizes is not None:
+        if self.sizes is not None and mode == 'original':
             left, bottom, right, top = baseline.selected_box
             original_w, original_h = self.document.width_mm, self.document.height_mm
             if artwork is not None:
@@ -355,6 +331,8 @@ class _Dialog:
             if width_factor != 1 or height_factor != 1:
                 settings.update(width_factor=width_factor, height_factor=height_factor)
         dx, dy, angle, scale = self.transform.values()
+        if self.sizes is not None and mode != 'original':
+            scale = 1.
         settings.update(x_mm=dx, y_mm=dy, rotation=angle, scale=scale)
         target = svg_geometry.placement(self.document, frame, **settings)
         return baseline, target, settings

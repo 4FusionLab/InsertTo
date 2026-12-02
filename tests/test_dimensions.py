@@ -75,30 +75,6 @@ class SizeTests(unittest.TestCase):
         self.assertEqual(s.update(0, 40, None), (.5, .5))
         self.assertTrue(s.height.isEnabled)
 
-    def test_row_reset_preserves_the_unlinked_height_and_global_reset_restores_both(self):
-        s = self.size
-        s.link.value = False
-        s.changed(s.link.id)
-        s.update(80, 60, 2.)
-        s.width.value, s.height.value = 12, 4
-        s.changed(s.width.id)
-        s.changed(s.height.id)
-        self.assertTrue(s.changed('resetSvgWidth'))
-        self.assertEqual(s.update(80, 60, 2.), (1., 2/3))
-        self.assertEqual((s.width.value, s.height.value), (8, 4))
-        s.reset()
-        self.assertEqual(s.update(80, 60, 2.), (1., 1.))
-        self.assertEqual((s.width.value, s.height.value), (8, 6))
-
-    def test_linked_dimension_reset_restores_the_stretch_baseline(self):
-        s = self.size
-        s.update(80, 60, 2.)
-        s.width.value = 10
-        s.changed(s.width.id)
-        self.assertEqual(s.update(80, 60, 2.), (1.25, 5/6))
-        self.assertTrue(s.changed('resetSvgHeight'))
-        self.assertEqual(s.update(80, 60, 2.), (1., 1.))
-
     def test_programmatic_length_writes_do_not_trigger_manual_aspect_edits(self):
         s = self.size
         events = []

@@ -6,8 +6,6 @@ import adsk.core
 
 
 _DEFAULT_POSE = (0., 0., 0., 1.)
-_POSE_EXPRESSIONS = ('xTranslationExpression', 'yTranslationExpression',
-                     'zRotationExpression', 'xYPlaneScaleFactorExpression')
 
 
 def _sketch_basis(sketch):
@@ -40,7 +38,7 @@ class TriadControls:
         self._position = None
         self._pending = None
         self._last_values = _DEFAULT_POSE
-        self._reset_axes = set()
+        self._new_anchor = False
         self._updating = False
 
     def create_fields(self):
@@ -66,7 +64,7 @@ class TriadControls:
         return self.handles(input_id) and self.read_drag()
 
     def values(self):
-        if self._position is None or not self.group.isVisible or self._pending or self._reset_axes:
+        if self._position is None or not self.group.isVisible or self._pending or self._new_anchor:
             return self._last_values
         return self._native_values(self._last_values[3])
 
@@ -92,13 +90,14 @@ class TriadControls:
         return values
 
     def read_drag(self):
-        if self._updating or self._position is None or not self.group.isVisible or self._pending or self._reset_axes:
+        if self._updating or self._position is None or not self.group.isVisible or self._pending or self._new_anchor:
             return False
         try:
             # Fusion resets the native scale property when a different
             # manipulation starts, so retain the last reported scale.
             scale = self._last_values[3]
-            if self.triad.lastChangeMade == adsk.core.TriadChanges.TriadChangeXYScale:
+            if (self.triad.isXYPlaneScalingVisible
+                    and self.triad.lastChangeMade == adsk.core.TriadChanges.TriadChangeXYScale):
                 scale = self.triad.xYPlaneScaleFactor
             values = self._native_values(scale)
         except ValueError:
@@ -109,20 +108,29 @@ class TriadControls:
         self._last_values = values
         return True
 
-    def reset(self, axes=(0, 1, 2, 3)):
+    def show_scale(self, visible):
+        triad = self.triad
+        if triad.isXYPlaneScalingVisible == visible:
+            return
+        self._updating = True
         try:
-            values = self.values()
-        except ValueError:
-            values = self._last_values
-        self._last_values = tuple(default if i in axes else value
-                                  for i, (value, default) in enumerate(zip(values, _DEFAULT_POSE)))
+            if not visible and self.group.isVisible and not triad.isValidExpressions:
+                triad.xYPlaneScaleFactorExpression = str(self._last_values[3])
+            triad.isXYPlaneScalingVisible = visible
+            if visible and self.group.isVisible:
+                triad.xYPlaneScaleFactorExpression = str(self._last_values[3])
+        finally:
+            self._updating = False
+
+    def start_at_anchor(self):
+        self._last_values = _DEFAULT_POSE
         self._pending = None
-        self._reset_axes.update(axes)
+        self._new_anchor = True
 
     def position(self, sketch, pivot_xy_mm):
         root, basis = _sketch_basis(sketch)
         position = (root, basis, tuple(pivot_xy_mm))
-        if self.group.isVisible and self._position == position and not self._reset_axes:
+        if self.group.isVisible and self._position == position and not self._new_anchor:
             self._pending = None
             return False
         queue = self._pending is None
@@ -152,12 +160,16 @@ class TriadControls:
             self.group.isVisible = True
             self.triad.isEnabled = True
             self.triad.isVisible = True
-            for axis in sorted(self._reset_axes):
-                setattr(self.triad, _POSE_EXPRESSIONS[axis], str(int(_DEFAULT_POSE[axis])))
+            if self._new_anchor:
+                self.triad.xTranslationExpression = '0'
+                self.triad.yTranslationExpression = '0'
+                self.triad.zRotationExpression = '0'
+                if self.triad.isXYPlaneScalingVisible:
+                    self.triad.xYPlaneScaleFactorExpression = '1'
             self.triad.transform = matrix
             self._position = position
             self._last_values = values
-            self._reset_axes.clear()
+            self._new_anchor = False
         finally:
             self._updating = False
         return True
