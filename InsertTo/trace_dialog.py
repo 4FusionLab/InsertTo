@@ -18,10 +18,8 @@ class ImagePage:
 
 
 _PREVIEW_MODES = ('source', 'overlay', 'filled')
-_TRACE_MODES = ('Object in photo', 'Logo or drawing')
 _DENSE_LINE_COUNT = 3000
-_TRACE_INPUTS = {'imageWidth', 'traceMethod', 'traceDetail', 'traceCoverage', 'traceRegion',
-                 'traceReverse', 'tracePreviewMode'}
+_TRACE_INPUTS = {'imageWidth', 'traceDetail', 'traceSmallShapes', 'traceEdgeCoverage', 'tracePreviewMode'}
 
 
 def _picked_pixel(world_point, transform, raster):
@@ -55,8 +53,7 @@ class TraceDialog(_Dialog):
         self.raster = self.preview_renderer = None
         self.analysis = self.result = None
         self.seed = None
-        self.artwork_mode = 'dark'
-        self.ink_threshold = 128
+        self.defaults = None
         self._focus_pick = False
         self._dense_count = 0
         self._analysis_key = self._result_key = None
@@ -66,32 +63,30 @@ class TraceDialog(_Dialog):
 
     def _source_options(self, inputs):
         real = adsk.core.ValueInput.createByReal
-        self.method = _choices(inputs, 'traceMethod', 'Trace', _TRACE_MODES, 0)
-        self.method.tooltip = 'Trace one object in a photo, or all the ink in a logo or drawing.'
+        self.detail = inputs.addIntegerSliderCommandInput('traceDetail', 'Outline detail', 0, 10)
+        self.detail.valueOne = 5
+        self.detail.setText('Simple', 'Detailed')
+        self.detail.tooltip = 'Move left for fewer sketch lines or right to follow smaller bends.'
+        self.small_shapes = inputs.addIntegerSliderCommandInput('traceSmallShapes', 'Remove small shapes', 0, 100)
+        self.small_shapes.valueOne = 0
+        self.small_shapes.tooltip = ('Remove separate shapes smaller than this area in source pixels (px²). '
+                                     'Zero keeps all shapes. Holes stay with their surrounding shape.')
         self.pick = inputs.addSelectionInput('traceSubject', 'Pick object', 'Click inside the object in the image.')
         self.pick.addSelectionFilter('CustomGraphics')
         self.pick.setSelectionLimits(0, 1)
         self.pick.isUseCurrentSelections = False
-        self.pick.tooltip = 'Click inside a trunk, body or other solid part of the object.'
+        self.pick.tooltip = 'Click inside the object or ink stroke you want to trace.'
         self.reset = inputs.addBoolValueInput('traceAutoSubject', 'Object', False, '', False)
-        self.reset.text = 'Use automatic outline'
-        self.region = inputs.addIntegerSliderCommandInput('traceRegion', 'Object coverage', 0, 100)
-        self.region.valueOne = 50
-        self.region.setText('Less', 'More')
-        self.region.tooltip = 'Move right to include more neighboring pixels similar to the one you picked.'
-        self.detail = inputs.addIntegerSliderCommandInput('traceDetail', 'Outline detail', 0, 10)
-        self.detail.valueOne = 5
-        self.detail.setText('Simple', 'Detailed')
-        self.detail.tooltip = 'Move right to follow smaller bends in the same silhouette.'
-        self.coverage = inputs.addIntegerSliderCommandInput('traceCoverage', 'Ink coverage', 0, 100)
-        self.coverage.valueOne = 50
-        self.coverage.setText('Less ink', 'More ink')
-        self.coverage.tooltip = 'Move right to include more shades or partially transparent pixels.'
+        self.reset.text = 'Reset selection'
+        self.reset.tooltip = 'Return to the outlines chosen when you opened the image.'
 
-        self.view = inputs.addGroupCommandInput('traceView', 'Size and preview')
+        self.view = inputs.addGroupCommandInput('traceView', 'More options')
         self.view.isExpanded = False
-        self.reverse = self.view.children.addBoolValueInput('traceReverse', 'Switch light and dark', True, '', False)
-        self.reverse.tooltip = 'Use this when the background is outlined instead of the ink.'
+        self.coverage = self.view.children.addIntegerSliderCommandInput('traceEdgeCoverage', 'Edge coverage', 0, 100)
+        self.coverage.valueOne = 50
+        self.coverage.setText('Less', 'More')
+        self.coverage.tooltip = 'The middle (50) uses the automatic boundary. Move right to include more of the image.'
+
         self.width = self.view.children.addValueInput('imageWidth', 'Image width', 'mm', real(10))
         self.width.tooltip = 'Set the physical width of the image. Height follows its aspect ratio.'
         self.preview_mode = _choices(self.view.children, 'tracePreviewMode', 'Preview',
@@ -102,15 +97,12 @@ class TraceDialog(_Dialog):
 
     def _show_trace_controls(self):
         loaded = self.raster is not None
-        photo = loaded and self.method.selectedItem.index == 0
-        _show(self.method, loaded)
-        source_visible = loaded and self.preview_mode.selectedItem.index != 2
-        _show(self.pick, photo and source_visible)
-        _show(self.reset, photo and self.seed is not None)
-        _show(self.region, photo and self.seed is not None)
-        _show(self.detail, photo and self.seed is None)
-        _show(self.coverage, loaded and not photo)
-        _show(self.reverse, loaded and not photo and self.artwork_mode != 'alpha')
+        _show(self.pick, loaded and self.preview_mode.selectedItem.index != 2)
+        _show(self.reset, loaded and self.seed is not None)
+        _show(self.detail, loaded)
+        _show(self.small_shapes, loaded)
+        # Growing an unpicked photo silhouette can jump to a different subject.
+        _show(self.coverage, loaded and (self.defaults.is_artwork or self.seed is not None))
         _show(self.view, loaded)
 
     def _is_source_entity(self, entity):
@@ -176,15 +168,11 @@ class TraceDialog(_Dialog):
             raster = image_trace.load_image(filename)
             width = raster.width * svg_geometry.MM_PER_PX
             self.width.value = width / 10
-            defaults = image_trace.artwork_defaults(raster)
-            self.artwork_mode = defaults.mode
-            self.ink_threshold = defaults.threshold
-            self.method.listItems.item(1 if defaults.is_artwork else 0).isSelected = True
+            self.defaults = image_trace.artwork_defaults(raster)
             self.preview_mode.listItems.item(1).isSelected = True
-            self.reverse.value = False
-            self.region.valueOne = 50
-            self._focus_pick = not defaults.is_artwork
+            self._focus_pick = True
             self.detail.valueOne = 5
+            self.small_shapes.valueOne = 0
             self.coverage.valueOne = 50
             self.document = ImagePage(width, raster.height * svg_geometry.MM_PER_PX)
             self.raster = raster
@@ -205,7 +193,7 @@ class TraceDialog(_Dialog):
             self.command.doExecutePreview()
             return
         if changed in _TRACE_INPUTS and self.raster is not None:
-            if changed in ('traceMethod', 'tracePreviewMode'):
+            if changed == 'tracePreviewMode':
                 self._show_trace_controls()
                 self._focus_pick = self.pick.isVisible
             self.preview_error = ''
@@ -234,29 +222,32 @@ class TraceDialog(_Dialog):
         return super()._placements()
 
     def _result(self, target):
-        mode = self.method.selectedItem.index
         sx, sy = target.width_mm / self.raster.width, target.height_mm / self.raster.height
-        if mode == 0:
-            if self.seed is None:
-                key = ('silhouette', 128, False, None)
-                # Work in source pixels: changing the image size preserves its detail.
-                tolerance = min(sx, sy) * 10 * 2 ** (-self.detail.valueOne / 2.5)
+        detail = self.detail.valueOne
+        if self.defaults.is_artwork:
+            light = self.defaults.mode == 'light'
+            if self.defaults.mode == 'alpha':
+                mode = 'alpha'
+                # The opacity comparison includes the threshold itself.
+                cutoff = image_trace.ink_cutoff(self.defaults.threshold, self.coverage.valueOne, True)
             else:
-                key = ('silhouette', round(255 * self.region.valueOne / 100), False, self.seed)
-                tolerance = min(sx, sy) * 2.5
+                mode = 'ink'
+                cutoff = image_trace.ink_cutoff(self.defaults.threshold, self.coverage.valueOne, light)
+            if self.seed is not None:
+                mode += '_object'
+            key = (mode, cutoff, light, self.seed)
+            tolerance_px = .65 * 2 ** ((5 - detail) / 5)
         else:
-            coverage = self.coverage.valueOne
-            if self.artwork_mode == 'alpha':
-                key = ('alpha', 255 - round(255 * coverage / 100), False)
-            else:
-                light = (self.artwork_mode == 'light') != self.reverse.value
-                key = ('ink', image_trace.ink_cutoff(self.ink_threshold, coverage, light), light)
-            tolerance = min(sx, sy) * .65
+            cutoff = 128 if self.seed is None else round(255 * self.coverage.valueOne / 100)
+            key = ('silhouette', cutoff, False, self.seed)
+            tolerance_px = 2.5 * 2 ** ((5 - detail) / 2.5)
+        # Detail is expressed in source pixels and never changes the foreground mask.
+        tolerance = min(sx, sy) * tolerance_px
         if self._analysis_key != key:
             self.analysis = image_trace.analyze(self.raster, *key)
             self._analysis_key = key
             self._result_key = None
-        result_key = (sx, sy, tolerance, 0.)
+        result_key = (sx, sy, tolerance, self.small_shapes.valueOne * sx * sy)
         if self._result_key != result_key:
             self.result = image_trace.trace(self.analysis, *result_key)
             self._result_key = result_key
@@ -271,34 +262,26 @@ class TraceDialog(_Dialog):
             self.confirm.value = False
             _show(self.confirm, bool(dense_count))
         if dense_count:
-            if self.method.selectedItem.index == 0:
-                action = 'Reduce Object coverage.' if self.seed else 'Pick one object or reduce Outline detail.'
-            else:
-                action = 'Reduce Ink coverage or pick one object in the photo.'
-            self._status(f'{count:,} sketch lines may take time to insert.\n{action}')
+            self._status(f'{count:,} sketch lines may take time to insert.\n'
+                         'Reduce Outline detail or increase Remove small shapes.')
             return
         if not result.rings:
-            if self.method.selectedItem.index == 0:
-                message = ('Click inside the object in the image to trace it.' if self.pick.isVisible else
-                           'Choose Contours over source in Size and preview to pick an object.')
-                self._status(message)
+            if self.small_shapes.valueOne:
+                self._status(f'No outlines at {self.small_shapes.valueOne} px². Reduce Remove small shapes.')
+            elif self.pick.isVisible:
+                self._status('No outline here. Click inside the object or an ink stroke.')
             else:
-                self._status('No outlines found. Move Ink coverage right.')
+                self._status('No outline here. Choose Contours over source to pick an object.')
             return
         size = f'{target.width_mm:.6g} × {target.height_mm:.6g} mm'
         contours = len(result.rings)
         contour_label = 'contour' if contours == 1 else 'contours'
-        hint = ''
-        if self.method.selectedItem.index == 1:
-            if self.artwork_mode == 'alpha':
-                hint = 'Tracing all visible shapes on the transparent background.'
-            elif (self.artwork_mode == 'light') != self.reverse.value:
-                hint = 'Tracing all light shapes.'
-            else:
-                hint = 'Tracing all dark shapes.'
+        summary = f'{size}  ·  {contours} {contour_label}  ·  {count} sketch lines'
+        if self.small_shapes.valueOne:
+            summary += f'\nMinimum shape area: {self.small_shapes.valueOne} px²'
         elif self.pick.isVisible:
-            hint = 'Click inside an object to trace it.' if self.seed is None else 'Click another object to switch.'
-        self._status(f'{size}  ·  {contours} {contour_label}  ·  {count} sketch lines' + (f'\n{hint}' if hint else ''))
+            summary += '\nClick another object to switch.' if self.seed else '\nClick inside an object to trace just that object.'
+        self._status(summary)
 
     def _validate(self, args):
         super()._validate(args)
@@ -308,7 +291,7 @@ class TraceDialog(_Dialog):
         elif self._dense_count and not self.confirm.value:
             args.areInputsValid = False
         elif self.result is not None and not self.result.rings:
-            # Keep source/overlay visible so the user can adjust the threshold.
+            # Keep source/overlay visible so the user can pick another object.
             args.areInputsValid = False
 
     def _preview_graphics(self, sketch, plane):

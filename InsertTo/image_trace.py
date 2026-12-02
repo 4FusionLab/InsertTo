@@ -397,7 +397,21 @@ def _photo_silhouette(raster, threshold, seed):
                     preserve_corners=False)
 
 
-def _ink_boundaries(raster, threshold, invert):
+def _select_ink_group(groups, seed):
+    if not groups:
+        return ()
+    if seed is None:
+        return (max(groups, key=lambda group: sum(map(_area, group))),)
+    # Test the original pixel cell before interpolating its threshold crossings.
+    # This leaves picks in a counter (for example, the middle of O) empty.
+    x, y = (int(value) + .5 for value in seed)
+    for group in groups:
+        if _contains(group[0], x, y) and not any(_contains(hole, x, y) for hole in group[1:]):
+            return (group,)
+    return ()
+
+
+def _ink_boundaries(raster, threshold, invert, single_object=False, seed=None):
     """Place ink outlines at the threshold crossing between antialiased pixels."""
     data = raster.rgba
     light = bytes((54 * r + 183 * g + 19 * b + 128) // 256
@@ -406,8 +420,12 @@ def _ink_boundaries(raster, threshold, invert):
         light = bytes((value * a + 255 * (255 - a) + 254) // 255
                       for value, a in zip(light, data[3::4]))
     mask = light.translate(bytes(int((v <= threshold) != invert) for v in range(256)))
-    groups = _mask_components(mask, raster.width, raster.height)
     width, height = raster.width, raster.height
+    if single_object and 0 not in mask:
+        return Analysis((), preserve_corners=False)
+    groups = _mask_components(mask, width, height)
+    if single_object:
+        groups = _select_ink_group(groups, seed)
 
     def crossing(first, second):
         # The half-step separates adjacent integer values even if a pixel has
@@ -453,12 +471,18 @@ def analyze(raster, mode='alpha', threshold=128, invert=False, seed=None):
     width, height = raster.width, raster.height
     if min(width, height) <= 0 or len(raster.rgba) != 4 * width * height:
         raise ValueError('Incomplete image data.')
-    if mode == 'ink':
-        return _ink_boundaries(raster, threshold, invert)
+    single_object = mode in ('ink_object', 'alpha_object')
+    if single_object and seed is not None and not (0 <= seed[0] < width and 0 <= seed[1] < height):
+        raise ValueError('Choose a point inside the image.')
+    if mode in ('ink', 'ink_object'):
+        return _ink_boundaries(raster, threshold, invert, single_object, seed)
     if mode == 'silhouette':
         return _photo_silhouette(raster, threshold, seed)
-    binary = _binary_mask(raster, mode, threshold, invert)
-    return Analysis(_mask_components(binary, width, height))
+    binary = _binary_mask(raster, 'alpha' if mode == 'alpha_object' else mode, threshold, invert)
+    groups = _mask_components(binary, width, height)
+    if single_object:
+        groups = _select_ink_group(groups, seed) if 0 in binary else ()
+    return Analysis(groups)
 
 
 def _mask_components(binary, width, height):

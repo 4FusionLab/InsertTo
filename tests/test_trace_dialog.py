@@ -21,20 +21,17 @@ class TraceDialogTests(unittest.TestCase):
         session = self.session
         session.raster = image_trace.load_image(str(Path(__file__).with_name('fixtures') /
                                                    'transparent-logo.png'))
-        session.method = SimpleNamespace(selectedItem=SimpleNamespace(index=1), isVisible=True)
         session.seed = None
         session.preview_error = ''
         session._focus_pick = False
         session._dense_count = 0
-        session.ink_threshold = 128
-        session.artwork_mode = 'alpha'
-        session.reverse = SimpleNamespace(value=False, isVisible=False)
+        session.defaults = image_trace.artwork_defaults(session.raster)
         session.pick = Mock(id='traceSubject', isVisible=False)
         session.reset = SimpleNamespace(isVisible=False)
-        session.region = SimpleNamespace(valueOne=50, isVisible=False)
         session.confirm = SimpleNamespace(value=False, isVisible=False)
         session.preview_mode = Mock(selectedItem=SimpleNamespace(index=1))
         session.detail = SimpleNamespace(valueOne=5, isVisible=False)
+        session.small_shapes = SimpleNamespace(valueOne=0, isVisible=True)
         session.coverage = SimpleNamespace(valueOne=50, isVisible=True)
         session.view = SimpleNamespace(isVisible=True)
         session._analysis_key = session._result_key = session.analysis = session.result = None
@@ -45,7 +42,6 @@ class TraceDialogTests(unittest.TestCase):
         session = self.session
         with patch.object(image_trace, 'analyze', wraps=image_trace.analyze) as analyze, \
                 patch.object(image_trace, 'trace', wraps=image_trace.trace) as trace:
-            session.method.selectedItem.index = 0
             first = session._result(self.original)
             self.assertIs(session._result(self.moved), first)
             self.assertEqual(trace.call_count, 1)
@@ -55,47 +51,38 @@ class TraceDialogTests(unittest.TestCase):
             session._result(scaled)
             self.assertEqual(trace.call_count, 3)
             self.assertEqual(analyze.call_count, 1)
-            session.method.selectedItem.index = 1
+            session.coverage.valueOne = 38
             session._result(scaled)
             self.assertEqual(analyze.call_count, 2)
 
-    def test_replacing_file_selects_a_suitable_mode_and_resets_sliders(self):
+    def test_new_file_starts_automatic_and_resets_the_controls(self):
         session = self.session
         session.preview_renderer = None
         session.browse = Mock()
         session.width = Mock()
-        items = session.method.listItems = Mock()
-
-        def item(index):
-            session.method.selectedItem.index = index
-            return Mock()
-
-        items.item.side_effect = item
         fixtures = Path(__file__).with_name('fixtures')
-        for filename, artwork in (('transparent-logo.png', True), ('noisy-print.jpg', False)):
+        for filename in ('transparent-logo.png', 'noisy-print.jpg'):
             session.seed = (1, 1)
             session.detail.valueOne = 0
             session.coverage.valueOne = 100
-            session.region.valueOne = 2
-            defaults = SimpleNamespace(is_artwork=artwork, mode='alpha' if artwork else 'dark', threshold=128)
-            with patch.object(image_trace, 'artwork_defaults', return_value=defaults):
-                session._load_file(str(fixtures / filename))
-            self.assertEqual(session.method.selectedItem.index, int(artwork))
-            self.assertEqual(session.coverage.isVisible, artwork)
-            self.assertEqual(session.detail.isVisible, not artwork)
+            session.small_shapes.valueOne = 32
+            session._load_file(str(fixtures / filename))
+            self.assertEqual(session.defaults, image_trace.artwork_defaults(session.raster))
+            self.assertTrue(session.detail.isVisible)
+            self.assertTrue(session.pick.isVisible)
+            self.assertFalse(session.reset.isVisible)
             self.assertIsNone(session.seed)
-            self.assertEqual(session.detail.valueOne, 5)
-            self.assertEqual(session.coverage.valueOne, 50)
-            self.assertEqual(session.region.valueOne, 50)
+            self.assertEqual((session.detail.valueOne, session.small_shapes.valueOne, session.coverage.valueOne),
+                             (5, 0, 50))
 
-    def test_artwork_coverage_adds_pixels_in_every_artwork_mode(self):
+    def test_edge_coverage_grows_the_mask_for_opaque_and_transparent_artwork(self):
         session = self.session
         colors = ((0, 0, 0, 255), (100, 100, 100, 180), (160, 160, 160, 100), (255, 255, 255, 255))
         for mode in ('dark', 'light', 'alpha'):
             has_alpha = mode == 'alpha'
             pixels = bytes(v for r, g, b, a in colors for v in (r, g, b, a if has_alpha else 255))
             session.raster = image_trace.Raster(4, 1, pixels, has_alpha)
-            session.artwork_mode = mode
+            session.defaults = image_trace.ArtworkDefaults(True, mode, 128)
             areas = []
             for coverage in (20, 50, 80):
                 session.coverage.valueOne = coverage
@@ -103,6 +90,21 @@ class TraceDialogTests(unittest.TestCase):
                 areas.append(sum(image_trace._area(ring) for ring in rings))
             self.assertEqual(areas, sorted(areas))
             self.assertGreater(areas[-1], areas[0])
+
+    def test_filter_uses_source_pixel_area_and_keeps_holes_when_the_image_is_resized(self):
+        session = self.session
+        rows = ('.......', '.###...', '.#.#.#.', '.###...', '.......')
+        pixels = bytes(v for row in rows for c in row for v in (0, 0, 0, 255 if c == '#' else 0))
+        session.raster = image_trace.Raster(7, 5, pixels, True)
+        with patch.object(image_trace, 'analyze', wraps=image_trace.analyze) as analyze:
+            self.assertEqual(len(session._result(self.original).rings), 3)
+            session.small_shapes.valueOne = 2
+            cleaned = session._result(self.original)
+            self.assertEqual(len(cleaned.rings), 2)
+            self.assertEqual(sum(image_trace._area(r) for r in cleaned.rings), 8)
+            scaled = svg_geometry.Placement(0, 0, 70, 5)
+            self.assertEqual(cleaned.rings, session._result(scaled).rings)
+            self.assertEqual(analyze.call_count, 1)
 
     def test_default_artwork_keeps_a_one_pixel_slot_open_in_transparent_png(self):
         session = self.session
@@ -115,19 +117,54 @@ class TraceDialogTests(unittest.TestCase):
         self.assertIn((2, 4), result.rings[0])
         self.assertIn((3, 4), result.rings[0])
 
-    def test_only_the_active_mode_slider_is_visible(self):
+    def test_same_controls_for_any_image_and_no_edge_growth_until_photo_object_is_picked(self):
         session = self.session
-        for mode, seed, slider in ((0, None, session.detail), (0, (1, 2), session.region),
-                                   (1, None, session.coverage)):
-            session.method.selectedItem.index = mode
-            session.seed = seed
-            session._show_trace_controls()
-            self.assertEqual([s for s in (session.detail, session.region, session.coverage) if s.isVisible],
-                             [slider])
+        for artwork in (False, True):
+            for seed in (None, (1, 2)):
+                session.defaults = image_trace.ArtworkDefaults(artwork, 'dark', 128)
+                session.seed = seed
+                session._show_trace_controls()
+                self.assertTrue(all(c.isVisible for c in (session.detail, session.small_shapes, session.pick)))
+                self.assertEqual(session.reset.isVisible, seed is not None)
+                self.assertEqual(session.coverage.isVisible, artwork or seed is not None)
         session.raster = None
         session._show_trace_controls()
-        self.assertFalse(any(c.isVisible for c in (session.method, session.coverage, session.detail,
-                                                   session.region, session.pick, session.view)))
+        self.assertFalse(any(c.isVisible for c in (session.small_shapes, session.coverage, session.detail,
+                                                   session.reset, session.pick, session.view)))
+
+    def test_unified_dialog_builds_two_main_sliders_and_no_trace_type_picker(self):
+        inputs = Mock()
+        self.session._source_options(inputs)
+        ids = [call.args[0] for call in inputs.addIntegerSliderCommandInput.call_args_list]
+        self.assertEqual(ids, ['traceDetail', 'traceSmallShapes'])
+        inputs.addDropDownCommandInput.assert_not_called()
+        children = inputs.addGroupCommandInput.return_value.children
+        self.assertEqual(children.addIntegerSliderCommandInput.call_args.args[0], 'traceEdgeCoverage')
+        self.assertEqual(children.addDropDownCommandInput.call_args.args[0], 'tracePreviewMode')
+
+    def test_pick_inside_artwork_keeps_only_the_selected_shape_and_its_hole(self):
+        session = self.session
+        rows = ('.........', '.###..##.', '.#.#..##.', '.###.....', '.........')
+        for mode in ('alpha', 'light', 'dark'):
+            pixels = bytearray()
+            for row in rows:
+                for c in row:
+                    ink = c == '#'
+                    value = 255 if ink == (mode == 'light') else 0
+                    alpha = 0 if mode == 'alpha' and not ink else 255
+                    pixels.extend((value, value, value, alpha))
+            session.raster = image_trace.Raster(9, 5, bytes(pixels), mode == 'alpha')
+            session.defaults = image_trace.artwork_defaults(session.raster)
+            self.assertTrue(session.defaults.is_artwork)
+            session._analysis_key = None
+            session.seed = None
+            self.assertEqual(len(session._result(self.original).rings), 3)
+            session.seed = (1, 1)
+            selected = session._result(self.original)
+            self.assertEqual(len(selected.rings), 2)
+            self.assertLess(max(x for ring in selected.rings for x, _ in ring), 6)
+            session.seed = (2, 2)
+            self.assertFalse(session._result(self.original).rings)
 
     def test_select_photo_pixel_reuses_the_rendered_placement_and_excludes_other_graphics(self):
         session = self.session
@@ -140,7 +177,7 @@ class TraceDialogTests(unittest.TestCase):
         session.pick.selection.return_value = SimpleNamespace(point=picked_point, entity=tile)
         session.pick.selectionCount = 1
         session.command = Mock()
-        session.method.selectedItem.index = 0
+        session.defaults = image_trace.ArtworkDefaults(False, 'dark', 128)
         args = SimpleNamespace(activeInput=session.pick, selection=SimpleNamespace(entity=object()))
         session._preselect(args)
         self.assertFalse(args.isSelectable)
@@ -151,8 +188,8 @@ class TraceDialogTests(unittest.TestCase):
         self.assertEqual(session.seed, (8, 13))
         transform.copy.return_value.invert.assert_called_once()
         picked_point.copy.return_value.transformBy.assert_called_once_with(transform.copy.return_value)
-        self.assertTrue(session.region.isVisible)
-        self.assertFalse(session.detail.isVisible)
+        self.assertTrue(session.coverage.isVisible)
+        self.assertTrue(session.detail.isVisible)
         session.pick.clearSelection.assert_called_once()
         session.command.doExecutePreview.assert_called_once()
         with patch.object(image_trace, 'analyze', wraps=image_trace.analyze) as analyze:
@@ -242,8 +279,7 @@ class TraceDialogTests(unittest.TestCase):
         sketch, renderer, insert = self.prepare_preview()
         session._show_target_controls = Mock()
         session.raster = image_trace.Raster(4, 4, bytes((255, 255, 255, 255)) * 16, False)
-        session.artwork_mode = 'light'
-        session.coverage.valueOne = 0
+        session.defaults = image_trace.ArtworkDefaults(True, 'light', 255)
         args = SimpleNamespace()
         session._preview(args)
         session._validate(args)

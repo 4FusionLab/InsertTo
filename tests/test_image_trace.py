@@ -282,3 +282,69 @@ class ImageTraceTests(unittest.TestCase):
         self.assertTrue(any(abs(x - 3.255) < 1e-8 for x, _ in result.rings[0]))
         self.assertTrue(traced_ink(result, 3.4, 3))
         self.assertFalse(traced_ink(result, 3.1, 3))
+
+    def test_single_ink_object_retains_cuts_and_matches_subpixel_whole_sheet_edges(self):
+        # The edge of the large L-shaped cut is antialiased as in a compressed
+        # logo. A smaller disconnected mark sits inside the enclosing outline.
+        pixels = bytearray()
+        for y in range(32):
+            for x in range(56):
+                on_sheet = 3 <= x <= 29 and 3 <= y <= 28
+                slit = 8 <= x <= 10 and 8 <= y <= 23 or 8 <= x <= 23 and 21 <= y <= 23
+                aperture = 16 <= x <= 23 and 8 <= y <= 15
+                island = 19 <= x <= 20 and 11 <= y <= 12
+                separate = 37 <= x <= 47 and 9 <= y <= 22
+                ink = on_sheet and not (slit or aperture) or island or separate
+                level = 170 if ink else 34
+                if x == 3 and 3 <= y <= 28:
+                    level = 94
+                pixels.extend((level, level, level, 255))
+        raster = image_trace.Raster(56, 32, bytes(pixels), False)
+        all_ink = image_trace.analyze(raster, 'ink', 85, True)
+        automatic = image_trace.analyze(raster, 'ink_object', 85, True)
+        self.assertIn(automatic.components[0], all_ink.components)
+        self.assertEqual(len(automatic.components), 1)
+        self.assertEqual(len(automatic.components[0]), 3)
+        self.assertEqual(automatic, image_trace.analyze(raster, 'ink_object', 85, True, (5, 5)))
+        result = image_trace.trace(automatic, 1, 1, .625, 0)
+        self.assertFalse(traced_ink(result, 9.5, 17.5))
+        self.assertFalse(traced_ink(result, 16.5, 22.5))
+        self.assertTrue(traced_ink(result, 12.5, 16.5))
+        self.assertFalse(traced_ink(result, 19.5, 11.5))
+        for seed in ((1.5, 1.5), (9.5, 17.5)):
+            self.assertEqual(image_trace.analyze(raster, 'ink_object', 85, True, seed).components, ())
+        for seed in ((19, 11), (40, 12)):
+            picked = image_trace.analyze(raster, 'ink_object', 85, True, seed)
+            self.assertEqual(len(picked.components), 1)
+            self.assertIn(picked.components[0], all_ink.components)
+            self.assertNotEqual(picked, automatic)
+
+    def test_single_ink_object_respects_coverage_and_never_treats_uniform_page_as_object(self):
+        row = b''.join(bytes((v, v, v, 255)) for v in (30, 30, 80, 145, 210, 210, 30))
+        blank = bytes((30, 30, 30, 255)) * 7
+        raster = image_trace.Raster(7, 7, blank + row * 5 + blank, False)
+        for cutoff, includes_edge in ((70, True), (110, False)):
+            selected = image_trace.analyze(raster, 'ink_object', cutoff, True, (4, 3))
+            self.assertEqual(traced_ink(image_trace.trace(selected, 1, 1, 0, 0),
+                                        2.5, 3.5), includes_edge)
+        self.assertEqual(image_trace.analyze(raster, 'ink_object', 0, True).components, ())
+        with self.assertRaisesRegex(ValueError, 'inside the image'):
+            image_trace.analyze(raster, 'ink_object', 100, True, (-1, 3))
+
+    def test_picked_transparent_logo_matches_sheet_and_ignores_hole_and_transparent_rgb(self):
+        def pixel(x, y):
+            ring = (2 <= x < 13 and 2 <= y < 13) and not (4 <= x < 11 and 5 <= y < 10)
+            other = 16 <= x < 20 and 6 <= y < 11
+            return bytes((255, 255, 255, 255 if ring or other else 0))
+        raster = image_trace.Raster(22, 16, b''.join(pixel(x, y) for y in range(16)
+                                                     for x in range(22)), True)
+        sheet = image_trace.analyze(raster, 'alpha')
+        ring = image_trace.analyze(raster, 'alpha_object', 128, False, (3, 5))
+        self.assertIn(ring.components[0], sheet.components)
+        self.assertEqual(len(ring.components[0]), 2)
+        self.assertEqual(image_trace.analyze(raster, 'alpha_object'), ring)
+        other = image_trace.analyze(raster, 'alpha_object', 128, False, (17, 7))
+        self.assertIn(other.components[0], sheet.components)
+        self.assertNotEqual(other, ring)
+        for pick in ((5, 6), (0, 0)):
+            self.assertEqual(image_trace.analyze(raster, 'alpha_object', 128, False, pick).components, ())
