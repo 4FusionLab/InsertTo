@@ -4,11 +4,19 @@
 
 Place SVG curves in an Autodesk Fusion sketch at their physical size, or fit them to a sketch profile.
 
-[Русская версия](README.ru.md) · [Report an issue](https://github.com/4FusionLab/InsertTo/issues)
+[Download InsertTo](https://github.com/4FusionLab/InsertTo/releases/latest) · [Русская версия](README.ru.md) · [Report an issue](https://github.com/4FusionLab/InsertTo/issues)
+
+## Install
+
+1. On the [latest release page](https://github.com/4FusionLab/InsertTo/releases/latest), open **Assets**, download the `InsertTo-<version>.zip` package and extract it.
+2. In Autodesk Fusion, open **Scripts and Add-Ins → Add-Ins** and add the extracted `InsertTo` folder containing `InsertTo.manifest`.
+3. Select **InsertTo** and click **Run**.
+
+The add-in supports macOS and Windows. The SVG workflow was tested in Fusion on macOS. Native Fusion testing on Windows is pending.
 
 ## Insert an SVG
 
-1. On the **Solid** or **Sketch** tab, open **Insert → Smart Insert → SVG** and choose the file. While editing a sketch, the curves go into that sketch. Outside sketch editing, select a construction plane or planar face in **Sketch plane** to create a sketch, or select a profile or contour in an existing sketch to insert there.
+1. On the **Sketch** tab, open **Insert → Smart Insert → SVG** and choose the file. While editing a sketch, the curves go into that sketch. If you launch the command outside sketch editing, select a construction plane or planar face in **Sketch plane** to create a sketch, or select a profile or contour in an existing sketch to insert there.
 2. Choose **Use bounds of → SVG page** to include the file’s blank margins. Choose **Artwork** to position and scale the extents of the curves Fusion can import.
 3. For free placement, leave **Frame (optional)** empty. The selected bounds start at their original size, centered on the sketch origin. Use **Transform** to move, rotate or uniformly scale the drawing with the handles or numeric inputs. Construction lines outline the selected bounds.
 4. To fit the SVG to a frame, select a shaded profile or a closed sketch contour. One edge selects an isolated closed chain. You can also select its segments individually. Choose **Fit to frame** and, if needed, set an equal **Inset** on all four sides.
@@ -30,8 +38,8 @@ A rectangular frame follows the direction of its sketch edges. Other closed cont
 
 ## Verified in Fusion
 
-On macOS, Fusion 2706.1.17 produced a 50 × 50 mm sketch from a 50 mm medallion SVG. A 50 × 20 mm test drawing in an 80 × 60 mm frame measured 80 × 32 mm in **Fit** and 80 × 60 mm in **Stretch**. With **Stretch** and **Link to frame**, changing an 80 × 50 mm rectangular frame to 100 × 50 mm resized the linked ellipse after the edit. The 5 mm inset was preserved, and a 10 mm extrusion based on that profile updated from 21.99 to 28.27 cm³. Moving the frame 12 mm right and 4 mm down moved both linked drawings by the same amounts. For Fit, Stretch and free placement with the scale handle, the preview and inserted curves had matching bounds. Native Windows acceptance is pending.
+On macOS, Fusion 2706.1.17 produced a 50 × 50 mm sketch from a 50 mm medallion SVG. A 50 × 20 mm test drawing in an 80 × 60 mm frame measured 80 × 32 mm in **Fit** and 80 × 60 mm in **Stretch**. With **Stretch** and **Link to frame**, changing an 80 × 50 mm rectangular frame to 100 × 50 mm resized the linked ellipse after the edit. The 5 mm inset was preserved, and a 10 mm extrusion based on that profile updated from 21.99 to 28.27 cm³. Moving the frame 12 mm right and 4 mm down moved both linked drawings by the same amounts. The preview and inserted curves had matching bounds in **Fit** and **Stretch**, as well as after using the scale handle during free placement.
 
-## Install from source
+## Resources
 
-In Fusion, open **Scripts and Add-Ins**, add the repository’s inner `InsertTo` folder (the folder containing `InsertTo.manifest`), and start **InsertTo**. For a local ZIP and the automated checks, see [Development](docs/DEVELOPMENT.md).
+[Release notes](https://github.com/4FusionLab/InsertTo/releases) · [Development and local builds](docs/DEVELOPMENT.md)
