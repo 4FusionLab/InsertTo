@@ -1,4 +1,5 @@
 import json
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -97,7 +98,7 @@ class BulkSketchEdits(unittest.TestCase):
             self.assertIs(curve, geometry.copy.return_value)
             self.assertEqual(self.timeline.markerPosition, 3)
             self.assertTrue(self.sketch.isComputeDeferred)
-            return Mock()
+            return Mock(entityToken=f'curve-{splines.addByNurbsCurve.call_count}')
 
         splines = self.sketch.sketchCurves.sketchFixedSplines
         splines.addByNurbsCurve.side_effect = add
@@ -111,7 +112,11 @@ class BulkSketchEdits(unittest.TestCase):
         self.sketch.timelineObject.rollTo.assert_called_once_with(False)
         self.assertFalse(self.sketch.isComputeDeferred)
         self.assertEqual(self.timeline.markerPosition, 6)
-        record = json.loads(self.sketch.attributes.add.call_args.args[2])
+        index_call, record_call = self.sketch.attributes.add.call_args_list
+        self.assertEqual(index_call.args[:2], (links._CURVE_INDEX, record_call.args[1]))
+        self.assertEqual(len(json.loads(index_call.args[2])), 411)
+        record = json.loads(record_call.args[2])
+        self.assertTrue(record['curveIndex'])
         self.assertEqual(record['count'], 411)
         self.assertNotIn('source_curves', record['options'])
 
@@ -150,3 +155,71 @@ class BulkSketchEdits(unittest.TestCase):
             self.assertTrue(self.sketch.isComputeDeferred)
         self.assertTrue(self.sketch.isComputeDeferred)
         self.sketch.timelineObject.rollTo.assert_not_called()
+
+    def test_large_index_falls_back_to_tags_without_changing_original_format(self):
+        drawing = SimpleNamespace(width_mm=20, height_mm=30)
+        curve = Mock(entityToken='token-too-long')
+        self.sketch.sketchCurves.sketchFixedSplines.addByNurbsCurve.return_value = curve
+        with patch.object(links, '_matrix'), patch.object(links, '_frame_reference', return_value={}), \
+                patch.object(links, '_MAX_INDEX_CHARS', 2):
+            links.insert(self.sketch, drawing, geo.Placement(0, 0, 20, 30), [], 'fit', 'center',
+                         source_curves=[Mock()])
+        record = self.sketch.attributes.add.call_args
+        self.sketch.attributes.add.assert_called_once()
+        self.assertNotIn('curveIndex', json.loads(record.args[2]))
+        curve.attributes.add.assert_called_once_with(links._CURVES, record.args[1], '1')
+
+    def test_failed_record_removes_index_and_curve(self):
+        curve = Mock(entityToken='new')
+        index = Mock(isValid=True)
+        self.sketch.attributes.add.side_effect = [index, None]
+        self.sketch.sketchCurves.sketchFixedSplines.addByNurbsCurve.return_value = curve
+        with patch.object(links, '_matrix'), patch.object(links, '_frame_reference', return_value={}), \
+                self.assertRaisesRegex(ValueError, 'save the frame link'):
+            links.insert(self.sketch, SimpleNamespace(width_mm=20, height_mm=30),
+                         geo.Placement(0, 0, 20, 30), [], 'fit', 'center', source_curves=[Mock()])
+        index.deleteMe.assert_called_once()
+        curve.deleteMe.assert_called_once()
+        self.assertFalse(self.sketch.isComputeDeferred)
+
+
+class CurveOwnership(unittest.TestCase):
+    def setUp(self):
+        class Collection(list):
+            contains = list.__contains__
+
+            def add(self, item):
+                self.append(item)
+                return True
+
+        core = SimpleNamespace(ObjectCollection=SimpleNamespace(create=Collection))
+        self.enterContext(patch.dict(sys.modules, {'adsk': SimpleNamespace(core=core), 'adsk.core': core}))
+        self.design = Mock()
+        self.attr = Mock()
+        self.attr.name = 'link'
+        self.index = self.attr.parent.attributes.itemByName.return_value
+        self.index.value = '["old-token","other-token"]'
+        self.curves = [Mock(objectType='adsk::fusion::SketchFixedSpline', parentSketch=self.attr.parent,
+                            isValid=True) for _ in range(2)]
+        self.record = dict(count=2, curveIndex=True)
+
+    def test_resolves_index_and_reads_old_format_without_index(self):
+        self.design.findEntityByToken.side_effect = [[c] for c in self.curves]
+        self.assertEqual(list(links._owned_curves(self.design, self.attr, self.record)), self.curves)
+        self.attr.parent.attributes.itemByName.assert_called_once_with(links._CURVE_INDEX, 'link')
+        self.design.findAttributes.assert_not_called()
+        self.design.findAttributes.return_value = [SimpleNamespace(parent=c) for c in self.curves]
+        self.assertEqual(links._owned_curves(self.design, self.attr, dict(count=2)), self.curves)
+
+    def test_deleted_ambiguous_moved_wrong_type_and_alias_tokens_skip_whole_link(self):
+        first = self.curves[0]
+        for matches in ([], self.curves, [first], [Mock(isValid=False)],
+                        [Mock(isValid=True, objectType='adsk::fusion::SketchLine')],
+                        [Mock(isValid=True, objectType=first.objectType, parentSketch=Mock())]):
+            with self.subTest(matches=matches):
+                self.design.findEntityByToken.side_effect = [[first], matches]
+                self.assertEqual(links._owned_curves(self.design, self.attr, self.record), [])
+        self.index.value = '["old-token"]'
+        self.assertEqual(links._owned_curves(self.design, self.attr, self.record), [])
+        self.attr.parent.attributes.itemByName.return_value = None
+        self.assertEqual(links._owned_curves(self.design, self.attr, self.record), [])

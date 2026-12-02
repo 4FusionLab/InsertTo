@@ -12,6 +12,9 @@ from . import fusion_import, svg_geometry
 
 _RECORD = '4FusionLab.InsertTo.FrameLink.v1'
 _CURVES = '4FusionLab.InsertTo.LinkedCurves.v1'
+_CURVE_INDEX = '4FusionLab.InsertTo.CurveTokens.v1'
+# Attribute values have a 2 MiB limit. Leave room even for UTF-16 storage.
+_MAX_INDEX_CHARS = 1024 * 1024 - 1
 _REFRESH = '4FusionLab_InsertTo_RefreshFrames'
 _CHECK = '4FusionLab_InsertTo_CheckFrames'
 _listeners = None
@@ -156,6 +159,7 @@ def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, in
     added = []
     with _batch_edit(sketch):
         splines = sketch.sketchCurves.sketchFixedSplines
+        index_attr = None
         try:
             for source in geometry:
                 # A preview can own these transient curves until command teardown.
@@ -167,13 +171,26 @@ def insert(sketch, doc, target, frame_entities, mode, anchor, *, bounds=None, in
                 if not curve:
                     raise ValueError('Fusion could not create a linked SVG curve.')
                 added.append(curve)
-                curve.attributes.add(_CURVES, link_id, '1')
             record = {'frame': reference, 'page': [doc.width_mm, doc.height_mm],
                       'pose': _pose(target), 'count': len(added),
                       'options': dict(mode=mode, anchor=anchor, bounds=bounds, inset_mm=inset_mm,
                                       x_mm=x_mm, y_mm=y_mm, rotation=rotation, scale=scale)}
-            sketch.attributes.add(_RECORD, link_id, json.dumps(record))
+            tokens = [curve.entityToken for curve in added]
+            encoded = json.dumps(tokens, separators=(',', ':'))
+            if all(tokens) and len(encoded) <= _MAX_INDEX_CHARS:
+                index_attr = sketch.attributes.add(_CURVE_INDEX, link_id, encoded)
+                if not index_attr:
+                    raise ValueError('Fusion could not save the linked curve references.')
+                record['curveIndex'] = True
+            else:
+                for curve in added:
+                    if not curve.attributes.add(_CURVES, link_id, '1'):
+                        raise ValueError('Fusion could not tag a linked curve.')
+            if not sketch.attributes.add(_RECORD, link_id, json.dumps(record)):
+                raise ValueError('Fusion could not save the frame link.')
         except Exception:
+            if index_attr and index_attr.isValid:
+                index_attr.deleteMe()
             for curve in reversed(added):
                 if curve.isValid:
                     curve.deleteMe()
@@ -192,10 +209,36 @@ def _changed(design, attr):
     return record, target
 
 
-def _owned_curves(design, attr):
+def _owned_curves(design, attr, record):
     sketch = attr.parent
-    curves = [tag.parent for tag in design.findAttributes(_CURVES, attr.name)]
-    return [c for c in curves if c and c.isValid and c.parentSketch == sketch]
+    if not record.get('curveIndex'):
+        # Earlier drawings and oversized token lists store ownership on the curves.
+        curves = [tag.parent for tag in design.findAttributes(_CURVES, attr.name)]
+        return [c for c in curves if c and c.isValid and c.parentSketch == sketch
+                and c.objectType == 'adsk::fusion::SketchFixedSpline']
+
+    import adsk.core
+
+    index = sketch.attributes.itemByName(_CURVE_INDEX, attr.name)
+    if not index:
+        return []
+    tokens = json.loads(index.value)
+    if not isinstance(tokens, list) or len(tokens) != record['count']:
+        return []
+    curves = adsk.core.ObjectCollection.create()
+    for token in tokens:
+        if not isinstance(token, str) or not token:
+            return []
+        matches = design.findEntityByToken(token)
+        if len(matches) != 1:
+            return []
+        curve = matches[0]
+        if (not curve.isValid or curve.objectType != 'adsk::fusion::SketchFixedSpline'
+                or curve.parentSketch != sketch or curves.contains(curve)):
+            return []
+        if not curves.add(curve):
+            return []
+    return curves
 
 
 def _refresh(attr, record, target, curves):
@@ -301,7 +344,11 @@ class _Listeners:
             elif change:
                 last = self.suppressed.get(key)
                 if last is None or not _same_pose(last, _pose(change[1])):
-                    curves = _owned_curves(design, attr)
+                    try:
+                        curves = _owned_curves(design, attr, change[0])
+                    except (ValueError, TypeError, RuntimeError) as error:
+                        self.app.log(f'Smart Insert curve references: {error}')
+                        continue
                     if len(curves) == change[0]['count']:
                         yield attr, *change, curves
             else:
