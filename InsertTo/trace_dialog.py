@@ -7,7 +7,7 @@ import traceback
 
 import adsk.core
 
-from . import fusion_import, image_trace, svg_geometry, trace_render
+from . import fusion_import, image_trace, svg_geometry, trace_primitives, trace_render
 from .dialog import _Dialog, _listen, _show
 
 
@@ -18,8 +18,9 @@ class ImagePage:
 
 
 _PREVIEW_MODES = ('source', 'overlay', 'filled')
-_DENSE_LINE_COUNT = 3000
-_TRACE_INPUTS = {'imageWidth', 'traceDetail', 'traceSmallShapes', 'traceEdgeCoverage', 'tracePreviewMode'}
+_DENSE_CURVE_COUNT = 3000
+_TRACE_INPUTS = {'imageWidth', 'traceDetail', 'traceSmallShapes', 'traceEdgeCoverage', 'tracePreviewMode',
+                 'traceRecognizeCircles', 'traceRecognizeArcs', 'traceRecognizeEllipses'}
 
 
 def _picked_pixel(world_point, transform, raster):
@@ -57,6 +58,10 @@ class TraceDialog(_Dialog):
         self._focus_pick = False
         self._dense_count = 0
         self._analysis_key = self._result_key = None
+        self._outlines = None
+        self._fits = {}
+        command.setDialogMinimumSize(360, 240)
+        command.setDialogInitialSize(460, 540)
         super().__init__(command)
         self.transform.group.isExpanded = False
         self.handlers.append(_listen(command.preSelect, adsk.core.SelectionEventHandler, self._preselect))
@@ -66,12 +71,21 @@ class TraceDialog(_Dialog):
         self.detail = inputs.addIntegerSliderCommandInput('traceDetail', 'Outline detail', 0, 10)
         self.detail.valueOne = 5
         self.detail.setText('Simple', 'Detailed')
-        self.detail.tooltip = 'Move left for fewer sketch lines or right to follow smaller bends.'
+        self.detail.tooltip = 'Move left for fewer sketch curves or right to follow smaller bends.'
         self.small_shapes = inputs.addIntegerSliderCommandInput('traceSmallShapes', 'Remove small shapes', 0, 100)
         self.small_shapes.valueOne = 0
         self.small_shapes.tooltip = ('Remove separate shapes smaller than this area in source pixels (px²). '
                                      'Zero keeps all shapes. Holes stay with their surrounding shape.')
-        self.pick = inputs.addSelectionInput('traceSubject', 'Pick object', 'Click inside the object in the image.')
+        self.recognition = inputs.addGroupCommandInput('traceRecognition', 'Recognize')
+        self.recognition.isExpanded = True
+        shapes = self.recognition.children
+        self.circles = shapes.addBoolValueInput('traceRecognizeCircles', 'Circles', True, '', True)
+        self.circles.tooltip = 'Use a single sketch circle for an outline that follows a full circle.'
+        self.arcs = shapes.addBoolValueInput('traceRecognizeArcs', 'Arcs', True, '', True)
+        self.arcs.tooltip = 'Use circular arcs for rounded sections. Full circles have a separate option.'
+        self.ellipses = shapes.addBoolValueInput('traceRecognizeEllipses', 'Ellipses', True, '', True)
+        self.ellipses.tooltip = 'Use a single sketch ellipse for a closed oval with unequal axes.'
+        self.pick = inputs.addSelectionInput('traceSubject', 'Object', 'Click inside the object in the image.')
         self.pick.addSelectionFilter('CustomGraphics')
         self.pick.setSelectionLimits(0, 1)
         self.pick.isUseCurrentSelections = False
@@ -91,7 +105,7 @@ class TraceDialog(_Dialog):
         self.width.tooltip = 'Set the physical width of the image. Height follows its aspect ratio.'
         self.preview_mode = _choices(self.view.children, 'tracePreviewMode', 'Preview',
                                      ('Source image', 'Contours over source', 'Filled result'), 1)
-        self.confirm = inputs.addBoolValueInput('traceConfirmDense', 'Insert all sketch lines', True, '', False)
+        self.confirm = inputs.addBoolValueInput('traceConfirmDense', 'Insert all sketch curves', True, '', False)
         self.confirm.isVisible = False
         self._show_trace_controls()
 
@@ -101,12 +115,13 @@ class TraceDialog(_Dialog):
         _show(self.reset, loaded and self.seed is not None)
         _show(self.detail, loaded)
         _show(self.small_shapes, loaded)
+        _show(self.recognition, loaded)
         # Growing an unpicked photo silhouette can jump to a different subject.
         _show(self.coverage, loaded and (self.defaults.is_artwork or self.seed is not None))
         _show(self.view, loaded)
 
     def _is_source_entity(self, entity):
-        if self.preview_renderer is None:
+        if self.preview_renderer is None or self.preview_renderer.raster is not self.raster:
             return False
         source = self.preview_renderer._source_entity
         return source is not None and (entity == source or getattr(entity, 'parent', None) == source)
@@ -129,7 +144,6 @@ class TraceDialog(_Dialog):
             self.preview_mode.listItems.item(1).isSelected = True
             self._show_trace_controls()
             self.preview_error = ''
-            self.command.doExecutePreview()
         self.pick.hasFocus = True
 
     def _link_option(self, inputs):
@@ -154,8 +168,10 @@ class TraceDialog(_Dialog):
         return True
 
     def _load_file(self, filename):
-        self.close()
-        self.document = self.raster = self.analysis = self.result = None
+        # The file chooser runs in inputChanged. Replace native graphics in
+        # executePreview, after Fusion has finished changing the command inputs.
+        self.document = self.raster = self.analysis = self.result = self._outlines = None
+        self._fits.clear()
         self._analysis_key = self._result_key = None
         self.seed = None
         self._dense_count = 0
@@ -173,6 +189,7 @@ class TraceDialog(_Dialog):
             self._focus_pick = True
             self.detail.valueOne = 5
             self.small_shapes.valueOne = 0
+            self.arcs.value = self.circles.value = self.ellipses.value = True
             self.coverage.valueOne = 50
             self.document = ImagePage(width, raster.height * svg_geometry.MM_PER_PX)
             self.raster = raster
@@ -190,20 +207,14 @@ class TraceDialog(_Dialog):
             self._focus_pick = True
             self._show_trace_controls()
             self.preview_error = ''
-            self.command.doExecutePreview()
             return
         if changed in _TRACE_INPUTS and self.raster is not None:
             if changed == 'tracePreviewMode':
                 self._show_trace_controls()
                 self._focus_pick = self.pick.isVisible
             self.preview_error = ''
-            self.command.doExecutePreview()
             return
         super()._changed(args)
-
-    def _move_graphics(self):
-        # Cached rings remain valid when the user only moves or rotates the triad.
-        self.command.doExecutePreview()
 
     def _destination(self):
         sketch, plane = super()._destination()
@@ -247,24 +258,29 @@ class TraceDialog(_Dialog):
             self.analysis = image_trace.analyze(self.raster, *key)
             self._analysis_key = key
             self._result_key = None
-        result_key = (sx, sy, tolerance, self.small_shapes.valueOne * sx * sy)
+        result_key = (sx, sy, tolerance, self.small_shapes.valueOne * (sx * sy))
         if self._result_key != result_key:
-            self.result = image_trace.trace(self.analysis, *result_key)
+            self._outlines = image_trace.trace(self.analysis, *result_key)
             self._result_key = result_key
+            self._fits.clear()
+        options = (self.circles.value, self.arcs.value, self.ellipses.value)
+        if not any(options):
+            self.result = self._outlines
+        else:
+            if options not in self._fits:
+                self._fits[options] = trace_primitives.recognize(
+                    self.analysis, self._outlines, sx, sy, tolerance, *options)
+            self.result = self._fits[options]
         return self.result
 
     def _dimensions(self, target):
         result = self._result(target)
         count = result.curve_count
-        dense_count = count if count > _DENSE_LINE_COUNT else 0
+        dense_count = count if count > _DENSE_CURVE_COUNT else 0
         if dense_count != self._dense_count:
             self._dense_count = dense_count
             self.confirm.value = False
             _show(self.confirm, bool(dense_count))
-        if dense_count:
-            self._status(f'{count:,} sketch lines may take time to insert.\n'
-                         'Reduce Outline detail or increase Remove small shapes.')
-            return
         if not result.rings:
             if self.small_shapes.valueOne:
                 self._status(f'No outlines at {self.small_shapes.valueOne} px². Reduce Remove small shapes.')
@@ -276,19 +292,27 @@ class TraceDialog(_Dialog):
         size = f'{target.width_mm:.6g} × {target.height_mm:.6g} mm'
         contours = len(result.rings)
         contour_label = 'contour' if contours == 1 else 'contours'
-        summary = f'{size}  ·  {contours} {contour_label}  ·  {count} sketch lines'
+        counts = result.type_counts
+        types = ', '.join(f'{n:,} {name}{"s" if n != 1 else ""}'
+                          for n, name in zip(counts, ('line', 'arc', 'circle', 'ellipse')) if n)
+        curve_label = 'sketch curve' if count == 1 else 'sketch curves'
+        summary = f'{size}  ·  {contours} {contour_label}  ·  {count:,} {curve_label} ({types})'
+        if dense_count:
+            self._status(summary + '\nInsertion may take time. Reduce Outline detail or increase Remove small shapes.')
+            return
         if self.small_shapes.valueOne:
-            summary += f'\nMinimum shape area: {self.small_shapes.valueOne} px²'
+            summary += f'\nMinimum shape area {self.small_shapes.valueOne} px²'
         elif self.pick.isVisible:
             summary += '\nClick another object to switch.' if self.seed else '\nClick inside an object to trace just that object.'
         self._status(summary)
 
     def _validate(self, args):
         super()._validate(args)
+        # Validation can fire while Fusion is committing a command. Leave
+        # native graphics to the preview, execute and destroy handlers.
         if not args.areInputsValid:
-            if self.preview_renderer is not None:
-                self.preview_renderer.clear()
-        elif self._dense_count and not self.confirm.value:
+            return
+        if self._dense_count and not self.confirm.value:
             args.areInputsValid = False
         elif self.result is not None and not self.result.rings:
             # Keep source/overlay visible so the user can pick another object.
@@ -300,6 +324,8 @@ class TraceDialog(_Dialog):
         destination = fusion_import.sketch_for_target(self.design, sketch, plane)
         try:
             self.transform.position(destination, baseline.pivot)
+            if self.preview_renderer is not None and self.preview_renderer.raster is not self.raster:
+                self.close()
             if self.preview_renderer is None:
                 self.preview_renderer = trace_render.Preview(self.raster)
             self.preview_renderer.draw(destination, target, result,
@@ -319,9 +345,9 @@ class TraceDialog(_Dialog):
             sketch, plane = self._destination()
             _, target, _ = self._placements()
             result = self._result(target)
-            if result.curve_count > _DENSE_LINE_COUNT and (
+            if result.curve_count > _DENSE_CURVE_COUNT and (
                     self._dense_count != result.curve_count or not self.confirm.value):
-                raise ValueError(f'Confirm insertion of all {result.curve_count:,} sketch lines.')
+                raise ValueError(f'Confirm insertion of all {result.curve_count:,} sketch curves.')
             if not result.rings:
                 raise ValueError('The selected settings produced no contours.')
             destination = fusion_import.sketch_for_target(self.design, sketch, plane)

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures'
 def smoke_test(installed, fixtures):
     # Runs in a fresh isolated interpreter. Import only the extracted product.
     sys.path.insert(0, str(installed))
-    from InsertTo import image_trace
+    from InsertTo import image_trace, trace_primitives
 
     logo = image_trace.load_image(fixtures / 'transparent-logo.png')
     result = image_trace.trace(image_trace.analyze(logo, 'alpha'), 1, 1, .75, 0)
@@ -31,6 +32,18 @@ def smoke_test(installed, fixtures):
     if len(result.rings) != 45 or sum(len(group) == 2 for group in analysis.components) != 9:
         raise ValueError('Expected nine signs with holes and all 27 detached marks.')
 
+    ring = tuple((50 + 30 * math.cos(i * math.tau / 96),
+                  50 + 30 * math.sin(i * math.tau / 96)) for i in range(96))
+    analysis = image_trace.Analysis(((ring,),))
+    linear = image_trace.trace(analysis, 1, 1, .65, 0)
+    fitted = trace_primitives.recognize(analysis, linear, 1, 1, .65, True, False)
+    if fitted.type_counts != (0, 0, 1, 0):
+        raise ValueError('The installed build did not create one circle for a circular outline.')
+
+    stretched = image_trace.trace(analysis, 2, 1, .65, 0)
+    elongated = trace_primitives.recognize(analysis, stretched, 2, 1, .65, False, False, True)
+    if elongated.type_counts != (0, 0, 0, 1):
+        raise ValueError('The installed build did not create an ellipse for a stretched circle.')
 
 
 def verify(archive):

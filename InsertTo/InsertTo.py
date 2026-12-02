@@ -4,6 +4,7 @@ import traceback
 from pathlib import Path
 
 import adsk.core
+import adsk.fusion
 
 from . import config, dialog, frame_link
 
@@ -14,6 +15,67 @@ _menu = None
 _definitions = []
 _created = []
 _sessions = []
+_context = None
+
+
+def _editing_sketch(app):
+    sketch = adsk.fusion.Sketch.cast(app.activeEditObject) if app.activeDocument else None
+    return bool(sketch and sketch.isValid)
+
+
+class _SketchContext:
+    """Refresh after Fusion finishes switching edit objects, and guard each launch immediately."""
+
+    event_id = _MENU_ID + '_UpdateContext'
+
+    def __init__(self, app):
+        self.app = app
+        self.listeners = []
+        self.pending = False
+        self.event = None
+
+    def start(self):
+        ui = self.app.userInterface
+        self.event = self.app.registerCustomEvent(self.event_id)
+        for event, base, callback in (
+            (self.event, adsk.core.CustomEventHandler, self.refresh),
+            (ui.commandStarting, adsk.core.ApplicationCommandEventHandler, self.starting),
+            (ui.commandCreated, adsk.core.ApplicationCommandEventHandler, self.schedule),
+            (ui.commandTerminated, adsk.core.ApplicationCommandEventHandler, self.schedule),
+            (ui.workspaceActivated, adsk.core.WorkspaceEventHandler, self.schedule),
+            (self.app.documentActivated, adsk.core.DocumentEventHandler, self.schedule),
+            (self.app.documentClosed, adsk.core.DocumentEventHandler, self.schedule),
+        ):
+            self.listeners.append((event, dialog._listen(event, base, callback)))
+        self.refresh()
+
+    def schedule(self, args):
+        if not self.pending:
+            self.pending = self.app.fireCustomEvent(self.event_id)
+
+    def starting(self, args):
+        if args.commandId in (config.COMMAND_ID, config.TRACE_COMMAND_ID):
+            if not _editing_sketch(self.app):
+                args.isCanceled = True
+
+    def refresh(self, args=None):
+        self.pending = False
+        editing = _editing_sketch(self.app)
+        if _menu.isVisible != editing:
+            _menu.isVisible = editing
+        for definition in _definitions:
+            control = definition.controlDefinition
+            if control.isEnabled != editing:
+                control.isEnabled = editing
+            if control.isVisible != editing:
+                control.isVisible = editing
+
+    def close(self):
+        for event, handler in reversed(self.listeners):
+            event.remove(handler)
+        self.listeners.clear()
+        if self.event:
+            self.app.unregisterCustomEvent(self.event_id)
 
 
 class _Destroyed(adsk.core.CommandEventHandler):
@@ -31,6 +93,8 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
     def notify(self, args):
         try:
+            if not _editing_sketch(adsk.core.Application.get()):
+                return
             session = self.attach(args.command)
             destroyed = _Destroyed()
             args.command.destroy.add(destroyed)
@@ -42,11 +106,12 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
 
 def run(context):
-    global _menu
+    global _menu, _context
     if _menu and _menu.isValid:
         return
 
-    ui = adsk.core.Application.get().userInterface
+    app = adsk.core.Application.get()
+    ui = app.userInterface
     workspace = ui.workspaces.itemById('FusionSolidEnvironment')
     sketch_tab = workspace.toolbarTabs.itemById('SketchTab') if workspace else None
     panel = sketch_tab.toolbarPanels.itemById('InsertPanel') if sketch_tab else None
@@ -70,15 +135,20 @@ def run(context):
             _created.append(created)
             definition.commandCreated.add(created)
             _menu.controls.addCommand(definition)
-        frame_link.install(adsk.core.Application.get())
+        _context = _SketchContext(app)
+        _context.start()
+        frame_link.install(app)
     except Exception:
         stop(context)
         raise
 
 
 def stop(context):
-    global _menu
+    global _menu, _context
     try:
+        if _context is not None:
+            _context.close()
+            _context = None
         frame_link.uninstall()
         if _menu and _menu.isValid:
             _menu.deleteMe()

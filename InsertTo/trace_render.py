@@ -1,9 +1,90 @@
-"""Render a raster trace on a sketch plane and insert connected editable lines."""
+"""Render a raster trace on a sketch plane and insert connected editable sketch curves."""
 
 from collections import defaultdict
 import math
 
 from .frame_link import batch_edit
+from .image_trace import _area
+from .trace_primitives import Arc, Circle, Ellipse, Line
+
+
+def _chord_count(radius, sweep, error):
+    # Sagitta = 2 r sin²(step / 4). Cap the angular step so that even a
+    # subpixel closed curve has a meaningful filled preview.
+    step = min(math.pi / 4, 4 * math.asin(math.sqrt(min(1., error / (2 * radius)))))
+    return max(2, math.ceil(abs(sweep) / step))
+
+
+def _preview_ellipse(ellipse, sx, sy, error):
+    center = complex(*ellipse.center)
+    major = complex(*ellipse.major) - center
+    minor = complex(*ellipse.minor) - center
+    # The physical ellipse is a linear image of the unit circle. Its major
+    # radius bounds the stretch of every chord error, at every orientation.
+    radius = math.hypot(major.real * sx, major.imag * sy)
+    per_quadrant = _chord_count(radius, math.pi / 2, error)
+    points = []
+    for i in range(4 * per_quadrant):
+        angle = i * (math.pi / 2) / per_quadrant
+        p = center + major * math.cos(angle) + minor * math.sin(angle)
+        points.append((p.real, p.imag))
+    return points
+
+
+def _preview_arc(primitive, sx, sy, error):
+    """Sample in final millimetres, then map back to the preview's pixel space."""
+    if isinstance(primitive, Circle):
+        ox, oy = primitive.center
+        radius = primitive.radius
+        angle, sweep = 0., math.tau
+    else:
+        ax, ay = primitive.start
+        bx = (primitive.mid[0] - ax) * sx
+        by = (primitive.mid[1] - ay) * sy
+        cx = (primitive.end[0] - ax) * sx
+        cy = (primitive.end[1] - ay) * sy
+        cross = bx * cy - by * cx
+        if cross == 0:
+            raise ValueError('The traced arc has collinear points.')
+        b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+        ux = (b2 * cy - by * c2) / (2 * cross)
+        uy = (bx * c2 - b2 * cx) / (2 * cross)
+        ox, oy = ax + ux / sx, ay + uy / sy
+        radius = math.hypot(ux, uy)
+        angle = math.atan2(-uy, -ux)
+        end_angle = math.atan2(cy - uy, cx - ux)
+        sweep = (end_angle - angle) % math.tau
+        if cross < 0:
+            sweep -= math.tau
+
+    count = _chord_count(radius, sweep, error)
+    samples = [(ox + radius / sx * math.cos(angle + sweep * i / count),
+                oy + radius / sy * math.sin(angle + sweep * i / count)) for i in range(count)]
+    if isinstance(primitive, Arc):
+        samples[0] = primitive.start
+    return samples
+
+
+def _preview_rings(result):
+    if not getattr(result, 'paths', ()):
+        return result.rings
+    pixel = min(result.sx, result.sy)
+    error = min(.2 * pixel, result.tolerance_mm / 4) if result.tolerance_mm else .2 * pixel
+    rings = []
+    for index, path in enumerate(result.paths):
+        ring = []
+        for primitive in path:
+            if isinstance(primitive, Line):
+                ring.append(primitive.start)
+            elif isinstance(primitive, Ellipse):
+                ring.extend(_preview_ellipse(primitive, result.sx, result.sy, error))
+            else:
+                ring.extend(_preview_arc(primitive, result.sx, result.sy, error))
+        if isinstance(path[0], (Circle, Ellipse)) and result.rings:
+            if (_area(result.rings[index]) < 0) != (_area(ring) < 0):
+                ring.reverse()
+        rings.append(tuple(ring))
+    return tuple(rings)
 
 
 def _fill_mesh(rings):
@@ -96,32 +177,65 @@ def _placed_xy(x, y, target, raster):
     return (u * c - v * s) / 10, (u * s + v * c) / 10
 
 
+def _insert_path(curves, path, point):
+    """Yield each native entity in traversal order, sharing each junction once."""
+    if len(path) == 1 and isinstance(path[0], (Circle, Ellipse)):
+        primitive = path[0]
+        if isinstance(primitive, Ellipse):
+            entity = curves.sketchEllipses.add(point(primitive.center), point(primitive.major),
+                                                point(primitive.minor))
+        else:
+            entity = curves.sketchCircles.addByCenterRadius(point(primitive.center), primitive.radius / 10)
+        if entity is None:
+            raise ValueError(f'Fusion could not create the traced {type(primitive).__name__.lower()}.')
+        yield entity
+        return
+
+    first = previous = None
+    for index, primitive in enumerate(path):
+        start = previous if previous is not None else point(primitive.start)
+        end = first if index + 1 == len(path) else point(primitive.end)
+        reverse = False
+        if isinstance(primitive, Arc):
+            curve = curves.sketchArcs.addByThreePoints(start, point(primitive.mid), end)
+            # Image Y points down. Positive orientation in pixels is clockwise
+            # in sketch space, while Fusion stores every arc counterclockwise.
+            a, b, c = primitive.start, primitive.mid, primitive.end
+            reverse = (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0])
+        else:
+            curve = curves.sketchLines.addByTwoPoints(start, end)
+        if curve is None:
+            raise ValueError('Fusion could not create the traced curve.')
+        if first is None:
+            first = curve.endSketchPoint if reverse else curve.startSketchPoint
+        previous = curve.startSketchPoint if reverse else curve.endSketchPoint
+        yield curve
+
+
 def insert_curves(sketch, target, raster, result):
     import adsk.core
 
-    lines = sketch.sketchCurves.sketchLines
-    total = sum(map(len, result.rings))
+    def point(pixel):
+        return adsk.core.Point3D.create(*_placed_xy(*pixel, target, raster), 0)
+
+    curves = sketch.sketchCurves
+    paths = getattr(result, 'paths', ())
+    total = sum(map(len, paths or result.rings))
+    if not paths:
+        paths = (tuple(Line(start, ring[(i + 1) % len(ring)])
+                       for i, start in enumerate(ring)) for ring in result.rings)
     progress = None
     if total >= 200:
         progress = adsk.core.Application.get().userInterface.createProgressDialog()
         progress.isCancelButtonShown = True
-        progress.show('Trace Image', 'Creating sketch lines: %v of %m', 0, total, 1)
+        progress.show('Trace Image', 'Creating sketch curves: %v of %m', 0, total, 1)
     try:
         completed = 0
         with batch_edit(sketch):
-            for ring in result.rings:
-                first = previous = None
-                for index in range(len(ring)):
-                    if previous is None:
-                        previous = adsk.core.Point3D.create(*_placed_xy(*ring[0], target, raster), 0)
-                    end = first if index + 1 == len(ring) else adsk.core.Point3D.create(
-                        *_placed_xy(*ring[index + 1], target, raster), 0)
-                    line = lines.addByTwoPoints(previous, end)
-                    if first is None:
-                        first = line.startSketchPoint
-                    previous = line.endSketchPoint
+            for path in paths:
+                for _ in _insert_path(curves, path, point):
                     completed += 1
-                    if progress and completed % 50 == 0:
+                    if progress and (completed % 50 == 0 or completed == total):
                         progress.progressValue = completed
                         adsk.doEvents()
                         if progress.wasCancelled:
@@ -160,84 +274,97 @@ def _matrix(sketch, target, raster):
 class Preview:
     def __init__(self, raster):
         self.raster = raster
-        self._source_entity = None
-        self._result = None
-        self._fill = self._edges = None
-        self._group = None
-        self._outline = None
-        self._mode = None
-        self._root = None
+        self._group = self._root = self._result = None
+        self._source_entity = self._outline = self._fill_entity = None
+        self._rings = None
 
     def clear(self):
         if self._group and self._group.isValid:
             self._group.deleteMe()
-        self._group = self._mode = self._root = self._outline = self._source_entity = None
+        self._group = self._root = None
+        self._source_entity = self._outline = self._fill_entity = None
 
     def close(self):
         self.clear()
-        self._result = self._fill = self._edges = None
+        self._rings = self._result = None
 
-    def draw(self, sketch, target, result, mode):
+    def _create_source(self):
+        import adsk.fusion
+
+        self._source_entity = self._group.addGroup()
+        self._source_entity.isChildrenSelectable = False
+        self._source_entity.isSelectable = True
+        effect = adsk.fusion.CustomGraphicsVertexColorEffect.create()
+        for xyz, indices, colors in _source_tiles(self.raster):
+            coords = adsk.fusion.CustomGraphicsCoordinates.create(xyz)
+            coords.colors = list(colors)
+            mesh = self._source_entity.addMesh(coords, indices, [], [])
+            mesh.color = effect
+
+    def _create_outline(self):
         import adsk.core
         import adsk.fusion
 
+        self._outline = self._group.addGroup()
+        self._outline.isSelectable = False
+        self._outline.isChildrenSelectable = False
+        points = [p for ring in self._rings for p in (*ring, ring[0])]
+        lengths = [len(ring) + 1 for ring in self._rings]
+        lines = self._outline.addLines(_coordinates(points), [], True, lengths)
+        lines.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
+            adsk.core.Color.create(225, 28, 114, 255))
+        lines.weight = 1.5
+        lines.depthPriority = 5
+        lines.isSelectable = False
+
+    def _create_fill(self):
+        import adsk.core
+        import adsk.fusion
+
+        points, indices = _fill_mesh(self._rings)
+        self._fill_entity = self._group.addMesh(_coordinates(points), indices, [], [])
+        self._fill_entity.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
+            adsk.core.Color.create(52, 144, 187, 255))
+        self._fill_entity.isSelectable = False
+
+    def draw(self, sketch, target, result, mode):
         design = sketch.parentComponent.parentDesign
         root = design.rootComponent
         occurrence = design.activeOccurrence
         if not sketch.assemblyContext and occurrence and occurrence.component == sketch.parentComponent:
             sketch = sketch.createForAssemblyContext(occurrence)
-        changed = result is not self._result
-        if changed:
-            self._result = result
-            self._fill = self._edges = None
-        if self._mode != mode or self._root != root or (changed and mode == 'filled'):
-            self.clear()
         try:
-            rebuild = not self._group or not self._group.isValid
-            if rebuild:
-                self._outline = None
+            # A Fusion preview transaction can invalidate native graphics handles.
+            layers = (self._source_entity, self._outline, self._fill_entity)
+            if (self._root != root or not self._group or not self._group.isValid
+                    or any(layer is not None and not layer.isValid for layer in layers)):
+                self.clear()
                 self._group = root.customGraphicsGroups.add()
                 self._group.isChildrenSelectable = True
-                self._mode, self._root = mode, root
-                if mode in ('source', 'overlay'):
-                    self._source_entity = self._group.addGroup()
-                    self._source_entity.isChildrenSelectable = False
-                    self._source_entity.isSelectable = True
-                    effect = adsk.fusion.CustomGraphicsVertexColorEffect.create()
-                    for xyz, indices, colors in _source_tiles(self.raster):
-                        coords = adsk.fusion.CustomGraphicsCoordinates.create(xyz)
-                        coords.colors = list(colors)
-                        mesh = self._source_entity.addMesh(coords, indices, [], [])
-                        mesh.color = effect
-                elif mode == 'filled' and result.rings:
-                    if self._fill is None:
-                        self._fill = _fill_mesh(result.rings)
-                    points, indices = self._fill
-                    mesh = self._group.addMesh(_coordinates(points), indices, [], [])
-                    mesh.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
-                        adsk.core.Color.create(52, 144, 187, 255))
-                    mesh.isSelectable = False
-            # A slider move only replaces the outline on top of the source photo.
-            if changed and self._outline and self._outline.isValid:
-                self._outline.deleteMe()
-                self._outline = None
-            if (changed or rebuild) and mode in ('overlay', 'filled') and result.rings:
-                if self._edges is None:
-                    # A strip ends at the starting vertex of its own ring. Never
-                    # connect the last point of one contour to the next contour.
-                    points = [p for ring in result.rings for p in (*ring, ring[0])]
-                    self._edges = points, [len(ring) + 1 for ring in result.rings]
-                points, lengths = self._edges
-                self._outline = self._group.addGroup()
-                self._outline.isSelectable = False
-                self._outline.isChildrenSelectable = False
-                coords = _coordinates(points)
-                lines = self._outline.addLines(coords, [], True, lengths)
-                lines.color = adsk.fusion.CustomGraphicsSolidColorEffect.create(
-                    adsk.core.Color.create(225, 28, 114, 255))
-                lines.weight = 1.5
-                lines.depthPriority = 5
-                lines.isSelectable = False
+                self._root = root
+            if result is not self._result:
+                for entity in (self._outline, self._fill_entity):
+                    if entity and entity.isValid:
+                        entity.deleteMe()
+                self._outline = self._fill_entity = self._rings = None
+                self._result = result
+
+            if mode != 'filled' and self._source_entity is None:
+                self._create_source()
+            if mode != 'source':
+                if self._rings is None:
+                    self._rings = _preview_rings(result)
+                if self._rings:
+                    if mode == 'filled' and self._fill_entity is None:
+                        self._create_fill()
+                    if self._outline is None:
+                        self._create_outline()
+            if self._source_entity:
+                self._source_entity.isVisible = mode != 'filled'
+            if self._fill_entity:
+                self._fill_entity.isVisible = mode == 'filled'
+            if self._outline:
+                self._outline.isVisible = mode != 'source'
             self._group.transform = _matrix(sketch, target, self.raster)
         except Exception:
             self.clear()

@@ -7,7 +7,8 @@ islands, negative rings are holes. The analysis is independent of placement.
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 import heapq
 import math
 import re
@@ -20,15 +21,76 @@ class Analysis:
     # Each component contains one outer boundary followed by its holes.
     components: tuple
     preserve_corners: bool = True
+    # Keep a reference to the existing raster, without copying its alpha plane.
+    alpha_field: tuple = field(default=(), compare=False, repr=False)
+
+    photo: bool = False
+
+    @cached_property
+    def _alpha_boundaries(self):
+        raster, level = self.alpha_field
+        references = {}
+        # Work scales with selected boundaries, not empty image area. Budget
+        # and cache belong to this mask/selection, independently of placement.
+        candidates = []
+        edges = 0
+        for group in self.components:
+            for ring in group:
+                if len(ring) < 16 or any(x in (0, raster.width) or y in (0, raster.height) for x, y in ring):
+                    continue
+                count = sum(abs(x - u) + abs(y - v) for (x, y), (u, v) in zip(ring, ring[1:] + ring[:1]))
+                if count > 250_000:
+                    continue
+                edges += count
+                if edges > 250_000:
+                    return {}
+                candidates.append((ring, count))
+        for ring, count in candidates:
+            reference = _alpha_outline(raster, level, ring, count)
+            if reference is not None:
+                references[id(ring)] = reference
+        return references
+
+    def alpha_measurements(self, ring):
+        """Ordered alpha crossings, including the correspondence to mask edges."""
+        return self._alpha_boundaries.get(id(ring)) if self.alpha_field else None
+
+    def primitive_reference(self, ring):
+        """Raw mask ring, or its measured alpha-level outline when supported."""
+        boundary = self.alpha_measurements(ring)
+        return boundary.outline if boundary is not None else ring
+
+    def ellipse_reference(self, ring):
+        return self.primitive_reference(ring)
+
+
+@dataclass(frozen=True)
+class AlphaBoundary:
+    outline: tuple
+    # One crossing per original directed unit edge, in original walk order.
+    # This permits a local arc to attach to unchanged legacy sketch vertices.
+    crossings: tuple
 
 
 @dataclass(frozen=True)
 class TraceResult:
     rings: tuple
+    paths: tuple = ()
+    sx: float = 1.0
+    sy: float = 1.0
+    tolerance_mm: float = 0.0
 
-    @property
+    @cached_property
     def curve_count(self):
-        return sum(map(len, self.rings))
+        return sum(map(len, self.paths or self.rings))
+
+    @cached_property
+    def type_counts(self):
+        if not self.paths:
+            return self.curve_count, 0, 0, 0
+        from .trace_primitives import Arc, Circle, Ellipse, Line
+        counts = Counter(type(curve) for path in self.paths for curve in path)
+        return counts[Line], counts[Arc], counts[Circle], counts[Ellipse]
 
 
 @dataclass(frozen=True)
@@ -384,7 +446,7 @@ def _photo_silhouette(raster, threshold, seed):
         # Keep openings between branches. Suppress isolated holes created by
         # sensor noise at the sampling resolution.
         if 0 not in mask:
-            return Analysis((), preserve_corners=False)
+            return Analysis((), preserve_corners=False, photo=True)
         min_hole = max(3, round(sum(mask) * .001))
         groups = [(outer, *(hole for hole in holes if -_area(hole) >= min_hole))
                   for outer, *holes in _mask_components(mask, width, height)]
@@ -394,7 +456,7 @@ def _photo_silhouette(raster, threshold, seed):
                      for x, y in ring)
 
     return Analysis(tuple(tuple(map(original_pixels, group)) for group in groups),
-                    preserve_corners=False)
+                    preserve_corners=False, photo=True)
 
 
 def _select_ink_group(groups, seed):
@@ -409,6 +471,79 @@ def _select_ink_group(groups, seed):
         if _contains(group[0], x, y) and not any(_contains(hole, x, y) for hole in group[1:]):
             return (group,)
     return ()
+
+
+def _threshold_crossings(ring, width, height, data, stride, channel, level):
+    """Walk measurements on dual-grid edges, in the mask boundary's order."""
+    for (x, y), (end_x, end_y) in zip(ring, ring[1:] + ring[:1]):
+        dx, dy = (end_x > x) - (end_x < x), (end_y > y) - (end_y < y)
+        while (x, y) != (end_x, end_y):
+            first = second = 0
+            if dx:
+                col = min(x, x + dx)
+                py = y
+                if 0 < y < height:
+                    i = (y * width + col) * stride + channel
+                    first, second = data[i - width * stride], data[i]
+                    py = y - .5 + (level - first) / (second - first)
+                point = (col + .5, py)
+            else:
+                row = min(y, y + dy)
+                px = x
+                if 0 < x < width:
+                    i = (row * width + x) * stride + channel
+                    first, second = data[i - stride], data[i]
+                    px = x - .5 + (level - first) / (second - first)
+                point = (px, row + .5)
+            yield point, first, second
+            x, y = x + dx, y + dy
+
+
+def _append_crossing(points, point):
+    if len(points) >= 2 and abs(_cross(points[-2], points[-1], point)) < 1e-10:
+        points.pop()
+    points.append(point)
+
+
+def _crossing_outline(crossings):
+    points = []
+    for point, _, _ in crossings:
+        _append_crossing(points, point)
+    return tuple(points)
+
+
+def _alpha_outline(raster, level, ring, count):
+    width, data = raster.width, raster.rgba
+    # Alternating quadrants around a grid vertex form a saddle. Its alpha
+    # interpolation need not have the same connectivity as four-connected ink.
+    for x, y in ring:
+        i = 4 * (y * width + x) + 3
+        nw, ne = data[i - 4*width - 4] > level, data[i - 4*width] > level
+        sw, se = data[i - 4] > level, data[i] > level
+        if nw == se and ne == sw and nw != ne:
+            return None
+
+    points, measurements, levels, sectors = [], [], set(), set()
+    supported = 0
+    crossings = _threshold_crossings(ring, width, raster.height, data, 4, 3, level)
+    for index, (point, first, second) in enumerate(crossings):
+        soft = False
+        for value in (first, second):
+            if 8 <= value <= 247:
+                levels.add(value)
+                soft = True
+        if soft:
+            supported += 1
+            sectors.add(8 * index // count)
+        measurements.append(point)
+        _append_crossing(points, point)
+    # A two-level translucent mask or a few stray pixels add no reliable edge
+    # positions. Require several tones distributed around this particular ring.
+    if len(levels) < 3 or supported < max(12, count // 3) or len(sectors) < 6:
+        return None
+    if len(points) < 3 or _area(points) * _area(ring) <= 0:
+        return None
+    return AlphaBoundary(tuple(points), tuple(measurements))
 
 
 def _ink_boundaries(raster, threshold, invert, single_object=False, seed=None):
@@ -427,36 +562,9 @@ def _ink_boundaries(raster, threshold, invert, single_object=False, seed=None):
     if single_object:
         groups = _select_ink_group(groups, seed)
 
-    def crossing(first, second):
-        # The half-step separates adjacent integer values even if a pixel has
-        # exactly the UI cutoff. Both endpoints lie on opposite sides.
-        return (threshold + .5 - first) / (second - first)
-
     def smooth(ring):
-        points = []
-        for (x, y), (end_x, end_y) in zip(ring, ring[1:] + ring[:1]):
-            dx, dy = (end_x > x) - (end_x < x), (end_y > y) - (end_y < y)
-            while (x, y) != (end_x, end_y):
-                if dx:
-                    col = min(x, x + dx)
-                    py = y
-                    if 0 < y < height:
-                        i = y * width + col
-                        py = y - .5 + crossing(light[i - width], light[i])
-                    point = (col + .5, py)
-                else:
-                    row = min(y, y + dy)
-                    px = x
-                    if 0 < x < width:
-                        i = row * width + x
-                        px = x - .5 + crossing(light[i - 1], light[i])
-                    point = (px, row + .5)
-                # Retain exact straight edges without a vertex at every pixel.
-                if len(points) >= 2 and abs(_cross(points[-2], points[-1], point)) < 1e-10:
-                    points.pop()
-                points.append(point)
-                x, y = x + dx, y + dy
-        return tuple(points)
+        crossings = _threshold_crossings(ring, width, height, light, 1, 0, threshold + .5)
+        return _crossing_outline(crossings)
 
     edge_count = sum(abs(x - u) + abs(y - v) for group in groups for ring in group
                      for (x, y), (u, v) in zip(ring, ring[1:] + ring[:1]))
@@ -482,7 +590,10 @@ def analyze(raster, mode='alpha', threshold=128, invert=False, seed=None):
     groups = _mask_components(binary, width, height)
     if single_object:
         groups = _select_ink_group(groups, seed) if 0 in binary else ()
-    return Analysis(groups)
+    # Alpha comparison includes its threshold and always excludes zero before
+    # inversion. The half-step separates adjacent integer samples consistently.
+    alpha_field = (raster, max(1, threshold) - .5) if mode in ('alpha', 'alpha_object') else ()
+    return Analysis(groups, alpha_field=alpha_field)
 
 
 def _mask_components(binary, width, height):
@@ -538,7 +649,62 @@ class _Vertices:
         return False
 
 
-def _simplify(rings, sx, sy, tolerance, preserve_corners):
+def _photo_vertices(ring, sx, sy, tolerance):
+    # A shortest path through the original vertices. Each permitted shortcut
+    # follows the original boundary order and stays inside its physical error
+    # corridor. A bounded window keeps noisy megapixel outlines interactive.
+    n = len(ring)
+    points = tuple((x * sx, y * sy) for x, y in (*ring, ring[0]))
+    extrema = {min(range(n), key=lambda i: sign * points[i][axis])
+               for axis in (0, 1) for sign in (-1, 1)}
+    limit = tolerance * tolerance
+
+    def chord_error(i, j):
+        ax, ay = points[i]
+        bx, by = points[j]
+        dx, dy = bx - ax, by - ay
+        span = dx * dx + dy * dy
+        if not span:
+            return math.inf
+        total = 0.
+        for k in range(i + 1, j):
+            x, y = points[k]
+            x, y = x - ax, y - ay
+            projection = (x * dx + y * dy) / span
+            if projection <= 0:
+                squared = x * x + y * y
+            elif projection >= 1:
+                squared = (x - dx) ** 2 + (y - dy) ** 2
+            else:
+                squared = (x * dy - y * dx) ** 2 / span
+            if squared > limit:
+                return math.inf
+            total += squared
+        return total
+
+    cost = [(n + 1, math.inf)] * (n + 1)
+    cost[0] = (0, 0.)
+    previous = [0] * (n + 1)
+    for i in range(n):
+        count, error = cost[i]
+        for j in range(i + 1, min(n, i + 40) + 1):
+            if count + 1 <= cost[j][0]:
+                squared_error = chord_error(i, j)
+                if math.isfinite(squared_error):
+                    candidate = (count + 1, error + squared_error)
+                    if candidate < cost[j]:
+                        cost[j], previous[j] = candidate, i
+            if j in extrema:
+                break
+    keep = set()
+    j = n
+    while j:
+        j = previous[j]
+        keep.add(j)
+    return keep
+
+
+def _simplify(rings, sx, sy, tolerance, preserve_corners, targets=None):
     # Remove one vertex at a time. An empty swept triangle preserves the
     # topology of all rings, including small holes and nearby islands.
     points = [p for ring in rings for p in ring]
@@ -554,8 +720,9 @@ def _simplify(rings, sx, sy, tolerance, preserve_corners):
             before, after = ring[j - 1], ring[(j + 1) % n]
             # Long horizontal/vertical runs meeting at a corner are artwork
             # corners. Stair-step joins adjacent to one-pixel runs can move.
-            locked.append(n <= 4 or (preserve_corners and math.dist(before, p) >= 2
-                                     and math.dist(after, p) >= 2))
+            locked.append(n <= 4 or (targets is not None and j in targets[owner])
+                          or (preserve_corners and math.dist(before, p) >= 2
+                              and math.dist(after, p) >= 2))
             previous.append(offset + (j - 1) % n)
             following.append(offset + (j + 1) % n)
             owners.append(owner)
@@ -615,5 +782,14 @@ def trace(analysis, mm_per_px_x, mm_per_px_y, tolerance_mm, min_area_mm2):
     rings = tuple(r for group in analysis.components
                   if sum(map(_area, group)) * pixel_area >= min_area_mm2 for r in group)
     if tolerance_mm > 0 and any(len(r) > 4 for r in rings):
+        if analysis.photo and sum(map(len, rings)) <= 12_000:
+            targets = [_photo_vertices(r, mm_per_px_x, mm_per_px_y, tolerance_mm)
+                       if len(r) > 4 else set(range(len(r))) for r in rings]
+            # Test the whole proposed path by removing only unselected points
+            # through empty triangles. Intermediate chains may exceed the final
+            # tolerance; emit the candidate only when every shortcut succeeds.
+            candidate = _simplify(rings, mm_per_px_x, mm_per_px_y, math.inf, False, targets)
+            if all(len(r) == len(t) for r, t in zip(candidate, targets)):
+                return TraceResult(candidate)
         rings = _simplify(rings, mm_per_px_x, mm_per_px_y, tolerance_mm, analysis.preserve_corners)
     return TraceResult(rings)
