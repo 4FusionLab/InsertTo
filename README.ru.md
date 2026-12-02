@@ -1,5 +1,7 @@
 # InsertTo
 
+<p align="center"><img src="docs/assets/logo.png" width="104" alt="Логотип InsertTo"></p>
+
 Вставляет кривые SVG в эскиз Autodesk Fusion в исходном физическом размере или вписывает их в профиль эскиза.
 
 [English](README.md) · [Сообщить о проблеме](https://github.com/4FusionLab/InsertTo/issues)

@@ -1,5 +1,7 @@
 # InsertTo
 
+<p align="center"><img src="docs/assets/logo.png" width="104" alt="InsertTo logo"></p>
+
 Place SVG curves in an Autodesk Fusion sketch at their physical size, or fit them to a sketch profile.
 
 [Русская версия](README.ru.md) · [Report an issue](https://github.com/4FusionLab/InsertTo/issues)
