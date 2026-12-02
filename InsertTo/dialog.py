@@ -57,13 +57,13 @@ class _Dialog:
         self.bounds = None
         self.frame_sketch = None
         self.artwork_bounds = None
+        self.source_document = None
+        self.source_curves = None
         self.file_error = ''
         self.preview_error = ''
 
         self.graphics = None
         self.graphics_key = None
-        self.source_document = None
-        self.source_curves = None
         self.graphics_pivot = None
 
         command.isExecutedWhenPreEmpted = False
@@ -137,6 +137,8 @@ class _Dialog:
         self.browse.tooltip = filename
         self.document = None
         self.artwork_bounds = None
+        self.source_document = None
+        self.source_curves = None
         self.file_error = ''
         try:
             self.document = svg_geometry.read_svg(filename)
@@ -148,8 +150,6 @@ class _Dialog:
         changed = args.input.id
         try:
             if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
-        self.source_document = None
-        self.source_curves = None
                                'fitAlignX', 'fitAlignY', 'svgBounds', 'frameInset', 'linkFrame'):
                 if self.transform.handles(changed):
                     self.preview_error = ''
