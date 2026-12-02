@@ -29,7 +29,7 @@ The archive in `dist/` contains the installable InsertTo folder. For development
 1. Reproduce the report using the same image type, polarity and final size. Make a small original fixture for the regression. Keep user-supplied photographs in local acceptance runs.
 2. Run the tests and validator in **Local build**. The reference `tests/fixtures/artwork-sheet.jpg` has nine signs, each with a hole, and 27 separate marks. Expect 45 outline rings. The transparent PNG should keep its outer outline and hole.
 3. Build a candidate, then run the command below with its ZIP filename. It checks the checksum and manifest version, extracts the package into a clean directory, and traces a PNG and a JPEG using the installed code.
-4. In a separate Fusion document, check the automatic subject, picking a different object, light lettering on a dark background, and holes in the filled preview. Click **Insert**, compare the resulting line count with the preview, and check **Undo**, **Redo** and a separate **Cancel**. Check the confirmation and progress display on a dense trace. Record the OS and Fusion version for each native run.
+4. In a separate Fusion document, check the automatic subject, picking a different object, light lettering on a dark background, and holes in the filled preview. Click **Insert**, compare the counts of lines, arcs, circles and ellipses with the preview, and check **Undo**, **Redo** and a separate **Cancel**. Check the confirmation and progress display on a dense trace. Record the OS and Fusion version for each native run.
 5. For any mismatch, add a reproducer and repeat with the corrected build. Publish through the repository's existing checks and packaging workflow.
 
 ```bash
@@ -39,6 +39,7 @@ python scripts/check_trace_package.py --archive dist/InsertTo-0.1.0.zip
 ## Native acceptance checklist
 
 - Install, start, stop and restart without duplicated controls or leaking handlers.
+- In a separate design, verify that Smart Insert appears when editing a new or existing sketch and disappears after Finish Sketch. Try SVG and Trace Image from command search or a shortcut outside sketch edit mode. Neither should start. Switch documents and repeat.
 - Import a 50 × 20 mm SVG in an 80 × 60 mm rectangle. Fit should produce 80 × 32 mm. At **Align → Top**, the upper edges should meet and the lower gap should be 28 mm. Stretch should produce 80 × 60 mm.
 - Insert with **Link to frame** enabled and finish the edit. Change the frame from 80 × 60 mm to 100 × 60 mm, keeping InsertTo running. The linked 50 × 20 mm SVG should become 100 × 40 mm in Fit or 100 × 60 mm in Stretch. Confirm the same fixed splines update and the frame dimensions remain editable. Repeat with the option off and check that the SVG keeps its inserted size.
 - Repeat Fit with a 5 mm inset on every side. The fitted SVG should measure 70 × 28 mm, with 5 mm at the top when aligned there.
