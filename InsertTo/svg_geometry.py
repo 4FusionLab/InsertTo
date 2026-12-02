@@ -197,11 +197,13 @@ def fit_anchors(doc, frame, *, bounds=None, inset_mm=0):
 
 
 def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=0,
-              x_mm=0, y_mm=0, rotation=0, width_factor=1, height_factor=1, scale=1):
+              x_mm=0, y_mm=0, rotation=0, width_factor=1, height_factor=1, scale=1,
+              free_pivot=None):
     """Place a page or measured drawing, expressed in original page-local Y-up mm.
 
-    A free placement maps its anchor directly to the given sketch point. With a
-    frame, rotation follows the local frame axes and offsets use the sketch axes.
+    A free placement starts with its anchor at the sketch origin and can rotate
+    and scale about a separate source-space point. With a frame, rotation follows
+    the local frame axes and offsets use the sketch axes.
     """
     if anchor not in _ANCHORS:
         raise ValueError('Select a supported anchor.')
@@ -213,9 +215,15 @@ def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=
     bx, by, right, top = _source_box(doc, bounds)
     w, h = right - bx, top - by
     ax, ay = _ANCHORS[anchor]
+    source_x, source_y = bx + ax * w, by + ay * h
     sx = sy = 1
     if frame is None:
         pivot_x, pivot_y = x_mm, y_mm
+        if free_pivot is not None:
+            cx, cy = free_pivot
+            pivot_x += cx - source_x
+            pivot_y += cy - source_y
+            source_x, source_y = cx, cy
     else:
         xmin, ymin, fw, fh = _inner_frame(frame, inset_mm)
         if mode == 'fit':
@@ -235,8 +243,8 @@ def placement(doc, frame, mode='fit', anchor='center', *, bounds=None, inset_mm=
     page_width = _positive(doc.width_mm * sx, 'Placed width')
     page_height = _positive(doc.height_mm * sy, 'Placed height')
     local_x, local_y = _rotate(pivot_x, pivot_y, -rotation)
-    left = local_x - (bx + ax * w) * sx
-    bottom = local_y - (by + ay * h) * sy
+    left = local_x - source_x * sx
+    bottom = local_y - source_y * sy
     artwork_box = None if bounds is None else (
         left + bx * sx, bottom + by * sy, left + right * sx, bottom + top * sy
     )

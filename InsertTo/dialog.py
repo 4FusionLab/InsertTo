@@ -105,8 +105,11 @@ class _Dialog:
         self.inset.tooltip = 'Apply an equal margin inside all four sides of the frame.'
         self.link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
         self.link.tooltip = 'Update the inserted curves when the source frame changes.'
-        self.transform = TransformControls(inputs, units)
+        self.transform = TransformControls(inputs, units, native_handles=self.link is None)
         self.sizes = SizeControls(self.transform.group.children, units) if self.link is not None else None
+        if not self.transform.native_handles:
+            # Fusion binds input changes to the dialog built during command creation.
+            self.transform.create_fields()
         self.grips = None
         self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
@@ -118,7 +121,7 @@ class _Dialog:
             _listen(command.inputChanged, adsk.core.InputChangedEventHandler, self._changed),
             _listen(command.validateInputs, adsk.core.ValidateInputsEventHandler, self._validate),
             _listen(command.executePreview, adsk.core.CommandEventHandler, self._preview),
-            _listen(command.mouseMove, adsk.core.MouseEventHandler, self.transform.check_angle_origin),
+            _listen(command.mouseMove, adsk.core.MouseEventHandler, self._mouse_move),
             _listen(command.mouseDown, adsk.core.MouseEventHandler, self._drag_begin),
             _listen(command.mouseUp, adsk.core.MouseEventHandler, self._drag_end),
             _listen(command.mouseDragBegin, adsk.core.MouseEventHandler, self._drag_begin),
@@ -187,6 +190,13 @@ class _Dialog:
                 return
             self.grips.dragBegin(args, values)
 
+    def _mouse_move(self, args):
+        if self.grips and self.grips.dragging:
+            if args.button & adsk.core.MouseButtons.LeftMouseButton:
+                self._dragged(args)
+        else:
+            self.transform.check_angle_origin(args)
+
     def _drag_end(self, args):
         try:
             self._dragged(args)
@@ -220,6 +230,7 @@ class _Dialog:
         if self.grips is None:
             self.grips = CanvasGrips(self.app.activeViewport)
         self.grips.show(self.transform.root, self.transform.plane_basis, target)
+        self.app.activeViewport.refresh()
 
     def close(self):
         if self.grips:
@@ -276,6 +287,9 @@ class _Dialog:
     def _use_artwork(self):
         return self.extent.selectedItem.index == 1
 
+    def _needs_artwork_bounds(self):
+        return self._use_artwork() or not self.frame.selectionCount
+
     def _placements(self):
         frame = self.bounds if self.frame.selectionCount else None
         mode = self._mode()
@@ -295,6 +309,9 @@ class _Dialog:
             anchor = _ANCHORS[self.anchor.selectedItem.index][1]
         self._show_alignment(fit_options)
         settings = dict(mode=mode, anchor=anchor, bounds=artwork, inset_mm=inset)
+        if frame is None and self.artwork_bounds is not None:
+            x0, y0, x1, y1 = self.artwork_bounds
+            settings['free_pivot'] = ((x0 + x1) / 2, (y0 + y1) / 2)
         baseline = svg_geometry.placement(self.document, frame, **settings)
         if self.sizes is not None:
             left, bottom, right, top = baseline.selected_box
@@ -328,7 +345,7 @@ class _Dialog:
         try:
             if self.preview_error:
                 raise ValueError(self.preview_error)
-            if self._use_artwork() and self.artwork_bounds is None:
+            if self._needs_artwork_bounds() and self.artwork_bounds is None:
                 # A temporary measuring sketch is allowed only in preview/execute.
                 self._show_alignment(None)
                 self._status('Measuring artwork…')
@@ -361,10 +378,10 @@ class _Dialog:
                     self.source_document = self.document
                 self.graphics = drag_graphics.DragGraphics.capture(destination, self.source_curves, source)
                 self.graphics_key = key
-            if self._use_artwork() and self.artwork_bounds is None:
+            if self._needs_artwork_bounds() and self.artwork_bounds is None:
                 self.artwork_bounds = self.graphics.artwork_bounds()
             baseline, target, _ = self._placements()
-            if baseline.pivot != self.graphics_pivot:
+            if baseline.pivot != self.graphics_pivot or not self.transform.group.isVisible:
                 if destination is None:
                     destination = fusion_import.sketch_for_target(self.design, sketch, plane)
                 self.transform.position(destination, baseline.pivot)
@@ -383,7 +400,7 @@ class _Dialog:
     def _insert(self, sketch, plane):
         destination = fusion_import.sketch_for_target(self.design, sketch, plane)
         try:
-            if self._use_artwork() and self.artwork_bounds is None:
+            if self._needs_artwork_bounds() and self.artwork_bounds is None:
                 self.artwork_bounds = fusion_import.measure_artwork(destination, self.document)
             _, target, settings = self._placements()
             if self._linked(settings):

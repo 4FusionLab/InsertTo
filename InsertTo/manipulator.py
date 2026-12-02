@@ -1,4 +1,4 @@
-"""Planar Transform inputs and native translation and rotation handles."""
+"""Planar Transform inputs and root-space sketch coordinates."""
 
 import math
 
@@ -6,27 +6,36 @@ import adsk.core
 
 
 class TransformControls:
-    def __init__(self, inputs, length_units):
+    def __init__(self, inputs, length_units, *, native_handles=True):
         self.group = inputs.addGroupCommandInput('transformGroup', 'Transform')
         self.group.isVisible = False
         self.group.isExpanded = True
+        self.length_units = length_units
+        self.native_handles = native_handles
         self.fields = []
         self.root = self.plane_basis = self._pivot = None
         self._last_values = (0., 0., 0., 1.)
         self._updating = False
         self._angle_origin = None
 
-    def _create_fields(self):
-        # Fusion draws native manipulators even when their parent group is hidden.
+    def create_fields(self):
         children = self.group.children
         real = adsk.core.ValueInput.createByReal
-        # The distance and angle controls display the active document units.
-        self.fields = [
-            children.addDistanceValueCommandInput('offsetX', 'Move X', real(0)),
-            children.addDistanceValueCommandInput('offsetY', 'Move Y', real(0)),
-            children.addAngleValueCommandInput('rotateSVG', 'Rotation', real(0)),
-            children.addValueInput('scaleSVG', 'Scale factor', '', real(1)),
-        ]
+        if self.native_handles:
+            # Fusion draws native manipulators even when their parent group is hidden.
+            self.fields = [
+                children.addDistanceValueCommandInput('offsetX', 'Move X', real(0)),
+                children.addDistanceValueCommandInput('offsetY', 'Move Y', real(0)),
+                children.addAngleValueCommandInput('rotateSVG', 'Rotation', real(0)),
+            ]
+        else:
+            self.fields = [
+                children.addValueInput('offsetX', 'Move X', self.length_units, real(0)),
+                children.addValueInput('offsetY', 'Move Y', self.length_units, real(0)),
+                children.addValueInput('rotateSVG', 'Rotation', 'deg', real(0)),
+            ]
+        self.fields.append(children.addValueInput('scaleSVG', 'Scale factor', '', real(1)))
+        self.fields[2].tooltip = 'Drag the rotation handle to rotate about the pivot.'
         self.fields[-1].tooltip = ('Drag the corner handle to scale about the anchor. '
                                    'Scale is applied after Width and Height.')
         self.fields[-1].minimumValue = 0
@@ -61,14 +70,15 @@ class TransformControls:
             return False
         self._updating = True
         try:
-            self._place_handles(values, previous=self._last_values)
+            if self.native_handles:
+                self._place_handles(values, previous=self._last_values)
             self._last_values = values
         finally:
             self._updating = False
         return True
 
     def apply_drag(self, values_mm):
-        """Apply an XY or scale grip result in sketch mm, radians and uniform factor."""
+        """Apply a canvas drag in sketch mm, radians and uniform factor."""
         if self._updating or self.plane_basis is None or not self.group.isVisible:
             return False
         x, y, angle, scale = values_mm
@@ -126,13 +136,14 @@ class TransformControls:
         try:
             self.root, self.plane_basis, self._pivot = root, basis, pivot
             if not self.fields:
-                self._create_fields()
+                self.create_fields()
             values = self.values()
             self.group.isVisible = True
             for field in self.fields[:3]:
                 field.isVisible = True
                 field.isEnabled = True
-            self._place_handles(values)
+            if self.native_handles:
+                self._place_handles(values)
             self._last_values = values
         finally:
             self._updating = False

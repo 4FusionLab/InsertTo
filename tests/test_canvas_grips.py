@@ -82,7 +82,7 @@ class GripTests(unittest.TestCase):
         target = placement(self.page, None)
         grips.show(self.root, self.basis, target)
         group = self.root.customGraphicsGroups.add.return_value
-        self.assertEqual(group.addPointSet.call_count, 2)
+        self.assertEqual(group.addPointSet.call_count, 3)
         grips.show(self.root, self.basis, target)
         self.assertEqual(self.root.customGraphicsGroups.add.call_count, 1)
         start = (0, 0, 0, 1)
@@ -95,3 +95,20 @@ class GripTests(unittest.TestCase):
         grips.clear()
         self.assertIsNone(grips.drag(self.event(view, (0,0))))
         self.assertEqual(group.deleteMe.call_count, 2)
+
+    def test_rotation_keeps_the_pivot_and_tracks_past_half_a_turn(self):
+        view = CameraViewport(0, False)
+        grips = CanvasGrips(view)
+        target = placement(self.page, None, x_mm=9, y_mm=5, free_pivot=(13, 7))
+        grips.show(self.root, self.basis, target)
+        px, py = target.pivot
+        handle = grips._handles[2]
+        self.assertTrue(grips.dragBegin(self.event(view, handle), (9, 5, 0, 1)))
+        x, y = handle[0] - px, handle[1] - py
+        for i in range(1, 4):
+            angle = i * math.pi / 2
+            c, s = math.cos(angle), math.sin(angle)
+            point = (px + c*x - s*y, py + s*x + c*y)
+            dx, dy, rotation, scale = grips.drag(self.event(view, point))
+            self.assertEqual((dx, dy, scale), (9, 5, 1))
+            self.assertAlmostEqual(rotation, angle)

@@ -38,6 +38,7 @@ class DialogEventsTests(unittest.TestCase):
         self.simple = self.enterContext(patch.object(preview_source, 'simple_curves', return_value=None))
         self.source = self.enterContext(patch.object(fusion_import, 'source_curves'))
         self.graphics = self.capture.return_value
+        self.graphics.artwork_bounds.return_value = (0, 0, 20, 10)
         self.session.app = Mock()
         self.session.design = Mock(isValid=True)
         self.session.owner_document = self.session.app.activeDocument
@@ -154,6 +155,27 @@ class DialogEventsTests(unittest.TestCase):
             self.graphics.clear.assert_not_called()
             session.close()
             self.graphics.clear.assert_called_once()
+
+    def test_free_page_preview_keeps_the_page_placement_and_rotates_about_the_artwork_center(self):
+        session = self.session
+        session.frame.selectionCount = 0
+        self.graphics.artwork_bounds.return_value = (12, 4, 18, 8)
+        args = SimpleNamespace()
+        with patch.object(fusion_import, 'import_svg') as insert:
+            session._preview(args)
+            initial = self.graphics.show.call_args.args[0]
+            self.assertEqual(initial.selected_box, (-10, -5, 10, 5))
+            self.assertEqual(initial.pivot, (5, 1))
+            session.transform.values.return_value = (4, 3, 0.6, 2)
+            session.transform.changed.return_value = True
+            self.changed('rotateSVG')
+            preview = self.graphics.show.call_args.args[0]
+            self.assertEqual(preview.pivot, (9, 4))
+            self.assertEqual(preview.rotation, 0.6)
+            self.assertEqual(preview.width_mm, 40)
+            self.assertEqual(session.app.activeViewport.refresh.call_count, 2)
+            session._execute(args)
+            self.assertEqual(insert.call_args.args[2], preview)
 
     def test_fit_alignment_follows_available_space_and_inset(self):
         session = self.session

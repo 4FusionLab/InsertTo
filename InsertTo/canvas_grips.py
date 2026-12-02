@@ -1,4 +1,4 @@
-"""Screen-sized SVG move and scale handles projected onto the sketch plane."""
+"""Screen-sized SVG transform handles projected onto the sketch plane."""
 
 import math
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 
 _ICONS = Path(__file__).with_name('resources') / 'canvas-grips'
 _HIT_RADIUS = 12.0  # Viewport pixels.
+_MOVE, _ROTATE = 0, 2
 
 
 def _dot(a, b):
@@ -58,7 +59,16 @@ class CanvasGrips:
             d = math.dist(pivot, candidate)
             if d > distance and not math.isclose(d, distance, rel_tol=1e-12):
                 corner, distance = candidate, d
-        handles = (pivot, corner)
+        # Keep the rotation control near the pivot even for a large page with
+        # uneven margins. Its direction follows the placed artwork's local Y.
+        direction = (-math.sin(target.rotation), math.cos(target.rotation))
+        guide = tuple(p + d for p, d in zip(pivot, direction))
+        pixels_per_mm = math.dist(self._screen(pivot), self._screen(guide))
+        if pixels_per_mm > 1e-6:
+            rotate = tuple(p + d * 42 / pixels_per_mm for p, d in zip(pivot, direction))
+        else:
+            rotate = pivot
+        handles = (pivot, corner, rotate)
         if self._group and self._group.isValid and handles == self._handles:
             return
 
@@ -73,7 +83,7 @@ class CanvasGrips:
                 group.isSelectable = False
                 kind = adsk.fusion.CustomGraphicsPointTypes.UserDefinedCustomGraphicsPointType
                 markers = []
-                for coord, icon in zip(coordinates, ('move.png', 'scale.png')):
+                for coord, icon in zip(coordinates, ('move.png', 'scale.png', 'rotate.png')):
                     marker = group.addPointSet(coord, [], kind, str(_ICONS / icon))
                     marker.isSelectable = False
                     marker.depthPriority = 20
@@ -132,10 +142,11 @@ class CanvasGrips:
         start = self._on_plane(mouse)
         if start is None:
             return False
-        radius = _minus(self._handles[1], self._handles[0])
-        if hit == 1 and _dot(radius, radius) < 1e-12:
+        pivot = self._handles[_MOVE]
+        radius = _minus(self._handles[hit], pivot)
+        if hit != _MOVE and _dot(radius, radius) < 1e-12:
             return False
-        self._gesture = (hit, start, radius, tuple(current_values_mm))
+        self._gesture = (hit, start, pivot, radius, tuple(current_values_mm))
         return True
 
     def drag(self, args):
@@ -144,10 +155,19 @@ class CanvasGrips:
         current = self._on_plane(args.viewportPosition)
         if current is None:
             return None
-        hit, start, radius, (dx, dy, angle, scale) = self._gesture
+        hit, start, pivot, radius, (dx, dy, angle, scale) = self._gesture
         delta = _minus(current, start)
-        if hit == 0:
+        if hit == _MOVE:
             return dx + delta[0], dy + delta[1], angle, scale
+        if hit == _ROTATE:
+            previous = _minus(start, pivot)
+            radial = _minus(current, pivot)
+            if math.hypot(*radial) < 1e-6:
+                return None
+            cross = previous[0] * radial[1] - previous[1] * radial[0]
+            angle += math.atan2(cross, _dot(previous, radial))
+            self._gesture = (hit, current, pivot, radius, (dx, dy, angle, scale))
+            return dx, dy, angle, scale
         ratio = 1 + _dot(delta, radius) / _dot(radius, radius)
         return dx, dy, angle, scale * max(ratio, 1e-4)
 
