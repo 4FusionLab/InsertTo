@@ -111,6 +111,33 @@ class DialogEventsTests(unittest.TestCase):
             self.assertEqual([call.args[1] for call in bounds.call_args_list],
                              [['first profile'], ['second profile']])
 
+    def test_selecting_a_frame_discards_the_free_placement_pose_before_preview(self):
+        session = self.session
+        session.frame.selectionCount = 0
+        session.transform.values.return_value = (25., 0., 0., 1.)
+        session.transform.reset.side_effect = lambda: setattr(session.transform.values, 'return_value',
+                                                             (0., 0., 0., 1.))
+        args = SimpleNamespace()
+        session._preview(args)
+        self.assertEqual(self.graphics.show.call_args.args[0].pivot, (25, 0))
+
+        with patch.object(fusion_import, 'frame_bounds', return_value=fusion_import.Frame((30, 40, 90, 70))):
+            session.frame.selectionCount = 1
+            session.frame.selection.return_value.entity = 'frame'
+            session._preview(args)
+            session.transform.reset.assert_called_once_with()
+            self.assertEqual(self.graphics.show.call_args.args[0].selected_box, (30, 40, 90, 70))
+            self.changed('frame')
+            session.transform.reset.assert_called_once_with()
+
+    def test_reset_all_requests_a_preview_after_restoring_size_and_pose(self):
+        self.session.graphics_pivot = (10, 20)
+        self.changed('resetTransform')
+        self.session.sizes.reset.assert_called_once_with()
+        self.session.transform.reset.assert_called_once_with()
+        self.session.command.doExecutePreview.assert_called_once_with()
+        self.assertIsNone(self.session.graphics_pivot)
+
 
     def test_artwork_measurement_is_transactional_and_cached_across_transforms(self):
         session = self.session

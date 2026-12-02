@@ -12,6 +12,9 @@ class SizeControls:
         import adsk.core
 
         initial = adsk.core.ValueInput.createByReal
+        table = children.addTableCommandInput('svgSizeTable', '', 3, '3:5:2')
+        table.isFullWidth = True
+        table.minimumVisibleRows = table.maximumVisibleRows = 2
         self.width = children.addValueInput('svgWidth', 'Width', length_units, initial(1.0))
         self.height = children.addValueInput('svgHeight', 'Height', length_units, initial(1.0))
         self.link = children.addBoolValueInput(
@@ -19,10 +22,18 @@ class SizeControls:
         )
         self.link.tooltip = 'Use the original drawing proportions when editing width or height.'
         self._fields = (self.width, self.height)
-        for field in self._fields:
+        self._reset_ids = ('resetSvgWidth', 'resetSvgHeight')
+        for axis, (field, reset_id, name) in enumerate(zip(self._fields, self._reset_ids, ('Width', 'Height'))):
             field.minimumValue = 0
             field.isMinimumLimited = True
             field.isMinimumInclusive = True  # A vertical or horizontal drawing has one zero axis.
+            label = children.addTextBoxCommandInput(f'{field.id}Label', '', name, 1, True)
+            button = children.addBoolValueInput(reset_id, f'Reset {name}', False, '', False)
+            button.text = 'Reset'
+            button.tooltip = f'Restore {name.lower()} to the size for the current placement.'
+            table.addCommandInput(label, axis, 0)
+            table.addCommandInput(field, axis, 1)
+            table.addCommandInput(button, axis, 2)
         self._base = None
         self._factors = [1., 1.]
         self._display_mm = (None, None)
@@ -31,11 +42,14 @@ class SizeControls:
         self._syncing = False
 
     def handles(self, input_id):
-        return not self._syncing and input_id in (self.width.id, self.height.id, self.link.id)
+        return not self._syncing and input_id in (self.width.id, self.height.id, self.link.id, *self._reset_ids)
 
     def changed(self, input_id):
         if not self.handles(input_id):
             return False
+        if input_id in self._reset_ids:
+            self.reset(self._reset_ids.index(input_id))
+            return True
         if input_id == self.link.id:
             if self.link.value == self._locked:
                 return False
@@ -63,6 +77,18 @@ class SizeControls:
         self._last_edited = axis
         self._factors[axis] = mm / self._base[axis]
         return True
+
+    def reset(self, axis=None):
+        axes = (0, 1) if axis is None or self.link.value else (axis,)
+        self._last_edited = None
+        self._syncing = True
+        try:
+            for i in axes:
+                self._factors[i] = 1.
+                if self._base is not None:
+                    self._fields[i].value = self._base[i] / 10
+        finally:
+            self._syncing = False
 
     def update(self, base_width_mm, base_height_mm, aspect_of_original_w_over_h):
         """Show pre-scale dimensions and return corrections relative to the current fitted size."""

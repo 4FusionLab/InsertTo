@@ -5,6 +5,11 @@ import math
 import adsk.core
 
 
+_DEFAULT_POSE = (0., 0., 0., 1.)
+_POSE_EXPRESSIONS = ('xTranslationExpression', 'yTranslationExpression',
+                     'zRotationExpression', 'xYPlaneScaleFactorExpression')
+
+
 def _sketch_basis(sketch):
     design = sketch.parentComponent.parentDesign
     if sketch.assemblyContext is None:
@@ -34,7 +39,8 @@ class TriadControls:
         self.triad = None
         self._position = None
         self._pending = None
-        self._last_values = (0., 0., 0., 1.)
+        self._last_values = _DEFAULT_POSE
+        self._reset_axes = set()
         self._updating = False
 
     def create_fields(self):
@@ -60,8 +66,11 @@ class TriadControls:
         return self.handles(input_id) and self.read_drag()
 
     def values(self):
-        if self._position is None or not self.group.isVisible or self._pending is not None:
+        if self._position is None or not self.group.isVisible or self._pending or self._reset_axes:
             return self._last_values
+        return self._native_values(self._last_values[3])
+
+    def _native_values(self, scale):
         if not self.triad.isValidExpressions:
             raise ValueError('Enter valid Transform distances, angle and scale.')
         _, (origin, vx, vy, _), (px, py) = self._position
@@ -72,11 +81,6 @@ class TriadControls:
         x_axis = x_axis.asArray()
         cosine = sum(a * b for a, b in zip(x_axis, vx))
         sine = sum(a * b for a, b in zip(x_axis, vy))
-        # Fusion reports planar scale separately and resets its property when
-        # the user starts a different operation on the triad.
-        scale = self._last_values[3]
-        if self.triad.lastChangeMade == adsk.core.TriadChanges.TriadChangeXYScale:
-            scale = self.triad.xYPlaneScaleFactor
         values = (
             10 * sum(a * b for a, b in zip(displacement, vx)) - px,
             10 * sum(a * b for a, b in zip(displacement, vy)) - py,
@@ -88,10 +92,15 @@ class TriadControls:
         return values
 
     def read_drag(self):
-        if self._updating or self._position is None or not self.group.isVisible or self._pending:
+        if self._updating or self._position is None or not self.group.isVisible or self._pending or self._reset_axes:
             return False
         try:
-            values = self.values()
+            # Fusion resets the native scale property when a different
+            # manipulation starts, so retain the last reported scale.
+            scale = self._last_values[3]
+            if self.triad.lastChangeMade == adsk.core.TriadChanges.TriadChangeXYScale:
+                scale = self.triad.xYPlaneScaleFactor
+            values = self._native_values(scale)
         except ValueError:
             return False
         if all(math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-10)
@@ -100,10 +109,20 @@ class TriadControls:
         self._last_values = values
         return True
 
+    def reset(self, axes=(0, 1, 2, 3)):
+        try:
+            values = self.values()
+        except ValueError:
+            values = self._last_values
+        self._last_values = tuple(default if i in axes else value
+                                  for i, (value, default) in enumerate(zip(values, _DEFAULT_POSE)))
+        self._pending = None
+        self._reset_axes.update(axes)
+
     def position(self, sketch, pivot_xy_mm):
         root, basis = _sketch_basis(sketch)
         position = (root, basis, tuple(pivot_xy_mm))
-        if self.group.isVisible and self._position == position:
+        if self.group.isVisible and self._position == position and not self._reset_axes:
             self._pending = None
             return False
         queue = self._pending is None
@@ -133,9 +152,12 @@ class TriadControls:
             self.group.isVisible = True
             self.triad.isEnabled = True
             self.triad.isVisible = True
+            for axis in sorted(self._reset_axes):
+                setattr(self.triad, _POSE_EXPRESSIONS[axis], str(int(_DEFAULT_POSE[axis])))
             self.triad.transform = matrix
             self._position = position
             self._last_values = values
+            self._reset_axes.clear()
         finally:
             self._updating = False
         return True

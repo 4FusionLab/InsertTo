@@ -23,6 +23,7 @@ _ANCHORS = (
 
 _ALIGN_HORIZONTAL = (('Left', 'center-left'), ('Center', 'center'), ('Right', 'center-right'))
 _ALIGN_VERTICAL = (('Top', 'top-center'), ('Center', 'center'), ('Bottom', 'bottom-center'))
+_RESET_FIELDS = ('X Distance', 'Y Distance', 'Z Angle', 'Scale Plane XY')
 
 
 def _show(control, visible):
@@ -67,6 +68,7 @@ class _Dialog:
         self.graphics = None
         self.graphics_key = None
         self.graphics_pivot = None
+        self._selected_target = None
 
         command.isExecutedWhenPreEmpted = False
         command.okButtonText = 'Insert'
@@ -111,8 +113,19 @@ class _Dialog:
             self.sizes = None
         else:
             self.transform = TriadControls(inputs)
-            self.sizes = SizeControls(self.transform.group.children, units)
+            children = self.transform.group.children
+            self.sizes = SizeControls(children, units)
             self.transform.create_fields()
+            reset_all = children.addBoolValueInput('resetTransform', '', False, '', False)
+            reset_all.text = 'Reset all'
+            reset_all.isFullWidth = True
+            reset_all.tooltip = 'Restore the size and Transform values for the current placement.'
+            self.reset_field = children.addDropDownCommandInput(
+                'resetTransformField', 'Reset field', adsk.core.DropDownStyles.TextListDropDownStyle
+            )
+            self.reset_field.listItems.add('Choose…', True)
+            for name in _RESET_FIELDS:
+                self.reset_field.listItems.add(name, False)
         self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
         self.status.isFullWidth = True
@@ -168,6 +181,18 @@ class _Dialog:
     def _changed(self, args):
         changed = args.input.id
         try:
+            if changed == 'resetTransform':
+                self.sizes.reset()
+                self._reset_pose()
+                self.command.doExecutePreview()
+                return
+            if changed == 'resetTransformField':
+                index = self.reset_field.selectedItem.index
+                if index:
+                    self.reset_field.listItems.item(0).isSelected = True
+                    self._reset_pose((index - 1,))
+                    self.command.doExecutePreview()
+                return
             if self.sizes is not None and self.sizes.handles(changed):
                 self.preview_error = ''
                 if self.sizes.changed(changed):
@@ -190,6 +215,22 @@ class _Dialog:
         except Exception as exc:
             self.app.log(traceback.format_exc())
             self.preview_error = str(exc)
+
+    def _reset_pose(self, axes=None):
+        if axes is None:
+            self.transform.reset()
+        else:
+            self.transform.reset(axes)
+        self.graphics_pivot = None
+        self.preview_error = ''
+
+    def _sync_target_selection(self):
+        selected = tuple(tuple(control.selection(i).entity for i in range(control.selectionCount))
+                         for control in (self.frame, self.plane))
+        if self._selected_target is not None and selected != self._selected_target:
+            self.bounds = self.frame_sketch = None
+            self._reset_pose()
+        self._selected_target = selected
 
     def _dragged(self, _args):
         if self.transform.read_drag():
@@ -257,6 +298,8 @@ class _Dialog:
             raise ValueError('Open a Fusion design to insert an SVG.')
         if self.sketch and (not self.sketch.isValid or self.app.activeEditObject != self.sketch):
             raise ValueError('The destination sketch is no longer being edited.')
+        if self.sizes is not None:
+            self._sync_target_selection()
         if self.frame.selectionCount:
             if self.plane.selectionCount:
                 raise ValueError('Choose a sketch frame or a new sketch plane.')

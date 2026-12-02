@@ -217,3 +217,26 @@ class TriadTests(unittest.TestCase):
         self.assertTrue(self.t.apply_position())
         self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 9.5, 9.6))
         self.assertEqual(self.t.values()[3], 1.5)
+
+    def test_reset_hides_stale_pose_before_reanchor_and_can_reset_one_axis_in_place(self):
+        triad = self.t.triad
+        self.t.position(self.sketch, (10, 20))
+        self.t.apply_position()
+        triad.transform.setWithCoordinateSystem(Coordinates(5, 9, 10), Coordinates(0, 1, 0),
+                                               Coordinates(0, 0, 1), Coordinates(1, 0, 0))
+        self.assertTrue(self.t.read_drag())
+        triad.lastChangeMade = 14
+        triad.xYPlaneScaleFactor = 1.5
+        self.assertTrue(self.t.read_drag())
+        self.t.reset((0,))
+        self.assertEqual(self.t.values(), (0, 10, 0, 1.5))
+        self.assertTrue(self.t.position(self.sketch, (10, 20)))
+        self.t.apply_position()
+        self.assertEqual(triad.xTranslationExpression, '0')
+        self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 7, 10))
+        self.t.reset()
+        self.assertEqual(self.t.values(), (0, 0, 0, 1))
+        self.t.position(self.sketch, (40, 60))
+        self.t.apply_position()
+        self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 10, 13))
+        self.assertEqual(triad.xYPlaneScaleFactorExpression, '1')
