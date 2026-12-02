@@ -4,6 +4,7 @@ import traceback
 from pathlib import Path
 
 import adsk.core
+import adsk.fusion
 
 from . import config, dialog, frame_link
 
@@ -11,9 +12,70 @@ from . import config, dialog, frame_link
 _RESOURCES = Path(__file__).parent / 'resources'
 _MENU_ID = '4FusionLab_InsertTo_SmartInsert'
 _menu = None
-_definition = None
-_created = None
+_definitions = []
+_created = []
 _sessions = []
+_context = None
+
+
+def _editing_sketch(app):
+    sketch = adsk.fusion.Sketch.cast(app.activeEditObject) if app.activeDocument else None
+    return bool(sketch and sketch.isValid)
+
+
+class _SketchContext:
+    """Refresh after Fusion finishes switching edit objects, and guard each launch immediately."""
+
+    event_id = _MENU_ID + '_UpdateContext'
+
+    def __init__(self, app):
+        self.app = app
+        self.listeners = []
+        self.pending = False
+        self.event = None
+
+    def start(self):
+        ui = self.app.userInterface
+        self.event = self.app.registerCustomEvent(self.event_id)
+        for event, base, callback in (
+            (self.event, adsk.core.CustomEventHandler, self.refresh),
+            (ui.commandStarting, adsk.core.ApplicationCommandEventHandler, self.starting),
+            (ui.commandCreated, adsk.core.ApplicationCommandEventHandler, self.schedule),
+            (ui.commandTerminated, adsk.core.ApplicationCommandEventHandler, self.schedule),
+            (ui.workspaceActivated, adsk.core.WorkspaceEventHandler, self.schedule),
+            (self.app.documentActivated, adsk.core.DocumentEventHandler, self.schedule),
+            (self.app.documentClosed, adsk.core.DocumentEventHandler, self.schedule),
+        ):
+            self.listeners.append((event, dialog._listen(event, base, callback)))
+        self.refresh()
+
+    def schedule(self, args):
+        if not self.pending:
+            self.pending = self.app.fireCustomEvent(self.event_id)
+
+    def starting(self, args):
+        if args.commandId in (config.COMMAND_ID, config.TRACE_COMMAND_ID):
+            if not _editing_sketch(self.app):
+                args.isCanceled = True
+
+    def refresh(self, args=None):
+        self.pending = False
+        editing = _editing_sketch(self.app)
+        if _menu.isVisible != editing:
+            _menu.isVisible = editing
+        for definition in _definitions:
+            control = definition.controlDefinition
+            if control.isEnabled != editing:
+                control.isEnabled = editing
+            if control.isVisible != editing:
+                control.isVisible = editing
+
+    def close(self):
+        for event, handler in reversed(self.listeners):
+            event.remove(handler)
+        self.listeners.clear()
+        if self.event:
+            self.app.unregisterCustomEvent(self.event_id)
 
 
 class _Destroyed(adsk.core.CommandEventHandler):
@@ -25,9 +87,15 @@ class _Destroyed(adsk.core.CommandEventHandler):
 
 
 class _Created(adsk.core.CommandCreatedEventHandler):
+    def __init__(self, attach):
+        super().__init__()
+        self.attach = attach
+
     def notify(self, args):
         try:
-            session = dialog.attach(args.command)
+            if not _editing_sketch(adsk.core.Application.get()):
+                return
+            session = self.attach(args.command)
             destroyed = _Destroyed()
             args.command.destroy.add(destroyed)
             _sessions.append((session, destroyed))
@@ -38,11 +106,12 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
 
 def run(context):
-    global _menu, _created, _definition
+    global _menu, _context
     if _menu and _menu.isValid:
         return
 
-    ui = adsk.core.Application.get().userInterface
+    app = adsk.core.Application.get()
+    ui = app.userInterface
     workspace = ui.workspaces.itemById('FusionSolidEnvironment')
     sketch_tab = workspace.toolbarTabs.itemById('SketchTab') if workspace else None
     panel = sketch_tab.toolbarPanels.itemById('InsertPanel') if sketch_tab else None
@@ -50,31 +119,46 @@ def run(context):
         raise RuntimeError('The sketch Insert panel is unavailable.')
 
     try:
-        _definition = ui.commandDefinitions.addButtonDefinition(
-            config.COMMAND_ID, 'SVG', config.DESCRIPTION, str(_RESOURCES / 'svg')
-        )
-        _created = _Created()
-        _definition.commandCreated.add(_created)
+        from . import trace_dialog
+
         _menu = panel.controls.addDropDown(
             'Smart Insert', str(_RESOURCES / 'smart-insert'), _MENU_ID, 'SketchImportSVG', False
         )
-        _menu.controls.addCommand(_definition)
-        frame_link.install(adsk.core.Application.get())
+        for identifier, label, description, resources, attach in (
+            (config.COMMAND_ID, 'SVG', config.DESCRIPTION, str(_RESOURCES / 'svg'), dialog.attach),
+            (config.TRACE_COMMAND_ID, 'Trace Image', 'Trace a PNG or JPEG as closed sketch curves.',
+             '', trace_dialog.TraceDialog),
+        ):
+            definition = ui.commandDefinitions.addButtonDefinition(identifier, label, description, resources)
+            _definitions.append(definition)
+            created = _Created(attach)
+            _created.append(created)
+            definition.commandCreated.add(created)
+            _menu.controls.addCommand(definition)
+        _context = _SketchContext(app)
+        _context.start()
+        frame_link.install(app)
     except Exception:
         stop(context)
         raise
 
 
 def stop(context):
-    global _menu, _created, _definition
+    global _menu, _context
     try:
+        if _context is not None:
+            _context.close()
+            _context = None
         frame_link.uninstall()
         if _menu and _menu.isValid:
             _menu.deleteMe()
-        if _definition and _definition.isValid:
-            _definition.deleteMe()
+        for definition in reversed(_definitions):
+            if definition.isValid:
+                definition.deleteMe()
     finally:
-        _menu = _created = _definition = None
+        _menu = None
+        _definitions.clear()
+        _created.clear()
         for session, _ in _sessions:
             session.close()
         _sessions.clear()

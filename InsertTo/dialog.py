@@ -50,6 +50,11 @@ def _listen(event, base, callback):
 
 
 class _Dialog:
+    file_id = 'svgFile'
+    file_label = 'SVG file'
+    file_prompt = 'Choose an SVG file.'
+    frame_tooltip = 'Select a profile or closed contour to fit the SVG to its frame.'
+
     def __init__(self, command):
         self.app = adsk.core.Application.get()
         self.design = adsk.fusion.Design.cast(self.app.activeProduct)
@@ -63,7 +68,6 @@ class _Dialog:
         self.source_curves = None
         self.file_error = ''
         self.preview_error = ''
-
         self.graphics = None
         self.graphics_key = None
         self.graphics_pivot = None
@@ -72,7 +76,7 @@ class _Dialog:
         command.isExecutedWhenPreEmpted = False
         command.okButtonText = 'Insert'
         inputs = command.commandInputs
-        self.browse = inputs.addBoolValueInput('svgFile', 'SVG file', False, '', False)
+        self.browse = inputs.addBoolValueInput(self.file_id, self.file_label, False, '', False)
         self.browse.text = 'Choose file…'
         self.plane = inputs.addSelectionInput(
             'targetPlane', 'Sketch plane', 'Select a construction plane or a planar face'
@@ -87,13 +91,8 @@ class _Dialog:
         self.frame.addSelectionFilter('Profiles')
         self.frame.addSelectionFilter('SketchCurves')
         self.frame.setSelectionLimits(0, 0)
-        self.frame.tooltip = 'Select a profile or closed contour to fit the SVG to its frame.'
-        self.extent = inputs.addDropDownCommandInput(
-            'svgBounds', 'Use bounds of', adsk.core.DropDownStyles.TextListDropDownStyle
-        )
-        self.extent.listItems.add('SVG page', True)
-        self.extent.listItems.add('Artwork', False)
-        self.extent.tooltip = 'Artwork measures the imported paths and ignores empty margins in the SVG page.'
+        self.frame.tooltip = self.frame_tooltip
+        self._source_options(inputs)
         self.scaling = _icon_list(inputs, 'scale', 'Fit to frame', _MODES, 'fit')
         self.anchor = _icon_list(inputs, 'anchor', 'Align from', _ANCHORS, 'center')
         self.fit_x = _icon_list(inputs, 'fitAlignX', 'Align', _ALIGN_HORIZONTAL, 'center')
@@ -105,8 +104,7 @@ class _Dialog:
         )
         self.inset.minimumValue = 0
         self.inset.tooltip = 'Apply an equal margin inside all four sides of the frame.'
-        self.link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
-        self.link.tooltip = 'Update the inserted curves when the source frame changes.'
+        self.link = self._link_option(inputs)
         if self.link is None:
             self.transform = TransformControls(inputs, units)
             self.sizes = None
@@ -120,7 +118,7 @@ class _Dialog:
         self.status.isFullWidth = True
         self._show_target_controls()
         self._show_alignment(None)
-        self._status('Choose an SVG file.')
+        self._status(self.file_prompt)
         self.handlers = [
             _listen(command.inputChanged, adsk.core.InputChangedEventHandler, self._changed),
             _listen(command.validateInputs, adsk.core.ValidateInputsEventHandler, self._validate),
@@ -140,6 +138,19 @@ class _Dialog:
                 _listen(event, adsk.core.CustomEventHandler, self._apply_triad_pose),
                 _listen(command.destroy, adsk.core.CommandEventHandler, self._release_triad_event),
             ))
+
+    def _source_options(self, inputs):
+        self.extent = inputs.addDropDownCommandInput(
+            'svgBounds', 'Use bounds of', adsk.core.DropDownStyles.TextListDropDownStyle
+        )
+        self.extent.listItems.add('SVG page', True)
+        self.extent.listItems.add('Artwork', False)
+        self.extent.tooltip = 'Artwork measures the imported paths and ignores empty margins in the SVG page.'
+
+    def _link_option(self, inputs):
+        link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
+        link.tooltip = 'Update the inserted curves when the source frame changes.'
+        return link
 
     def _status(self, message):
         if self.status.text != message:
@@ -175,14 +186,14 @@ class _Dialog:
                 if self._mode() == 'original' and self.sizes.changed(changed):
                     self._move_graphics()
                 return
-            if changed not in ('svgFile', 'frame', 'targetPlane', 'scale', 'anchor',
+            if changed not in (self.file_id, 'frame', 'targetPlane', 'scale', 'anchor',
                                'fitAlignX', 'fitAlignY', 'svgBounds', 'frameInset', 'linkFrame'):
                 if self.transform.handles(changed):
                     self.preview_error = ''
                     if self.transform.changed(changed):
                         self._move_graphics()
                 return
-            if changed == 'svgFile' and not self._choose_file():
+            if changed == self.file_id and not self._choose_file():
                 return
             if changed in ('frame', 'targetPlane'):
                 self.bounds = None
@@ -256,7 +267,8 @@ class _Dialog:
         _show(self.frame, self.sketch is not None or not has_plane or has_frame)
         _show(self.scaling, has_frame)
         _show(self.inset, has_frame)
-        _show(self.link, has_frame and self._mode() in ('fit', 'stretch'))
+        if self.link is not None:
+            _show(self.link, has_frame and self._mode() in ('fit', 'stretch'))
         if self.sizes is not None:
             original = self._mode() == 'original'
             self.sizes.set_visible(original)
@@ -269,9 +281,9 @@ class _Dialog:
 
     def _destination(self):
         if self.document is None:
-            raise ValueError(self.file_error or 'Choose an SVG file.')
+            raise ValueError(self.file_error or self.file_prompt)
         if not self.design or not self.design.isValid or self.app.activeDocument != self.owner_document:
-            raise ValueError('Open a Fusion design to insert an SVG.')
+            raise ValueError('Open a Fusion design to insert sketch curves.')
         if self.sketch and (not self.sketch.isValid or self.app.activeEditObject != self.sketch):
             raise ValueError('The destination sketch is no longer being edited.')
         if self.sizes is not None:
@@ -296,7 +308,7 @@ class _Dialog:
         return self.extent.selectedItem.index == 1
 
     def _needs_artwork_bounds(self):
-        return self._use_artwork() or not self.frame.selectionCount
+        return self._use_artwork() or (self.file_id == 'svgFile' and not self.frame.selectionCount)
 
     def _placements(self):
         frame = self.bounds if self.frame.selectionCount else None

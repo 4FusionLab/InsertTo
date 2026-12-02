@@ -1,6 +1,6 @@
 {
   "name": "InsertTo",
   "display_name": "InsertTo",
-  "description": "Place SVG curves on a sketch plane or fit them to a linked frame with accurate dimensions and live preview.",
+  "description": "Place SVGs and trace photos, logos and drawings into closed Autodesk Fusion sketch outlines.",
   "initialized": true
 }

@@ -141,7 +141,7 @@ class BulkSketchEdits(unittest.TestCase):
 
     def test_bulk_edit_restores_marker_on_failure(self):
         with self.assertRaisesRegex(ValueError, 'invalid curve'):
-            with links._batch_edit(self.sketch):
+            with links.batch_edit(self.sketch):
                 self.assertTrue(self.sketch.isComputeDeferred)
                 self.assertEqual(self.timeline.markerPosition, 3)
                 raise ValueError('invalid curve')
@@ -150,27 +150,27 @@ class BulkSketchEdits(unittest.TestCase):
 
     def test_grouped_sketch_uses_normal_solve_and_preserves_marker(self):
         self.sketch.timelineObject.index = -1
-        with links._batch_edit(self.sketch):
+        with links.batch_edit(self.sketch):
             self.assertFalse(self.sketch.isComputeDeferred)
         self.sketch.timelineObject.rollTo.assert_not_called()
 
     def test_roll_disallowed_by_edit_context_keeps_standard_insert_available(self):
         self.sketch.timelineObject.rollTo.side_effect = RuntimeError('Cannot roll while editing')
-        with links._batch_edit(self.sketch):
+        with links.batch_edit(self.sketch):
             self.assertFalse(self.sketch.isComputeDeferred)
             self.assertEqual(self.timeline.markerPosition, 6)
 
     def test_last_sketch_and_direct_design_need_no_timeline_roll(self):
         for timeline in (SimpleNamespace(count=3, markerPosition=3), None):
             self.sketch.parentComponent.parentDesign.timeline = timeline
-            with links._batch_edit(self.sketch):
+            with links.batch_edit(self.sketch):
                 self.assertTrue(self.sketch.isComputeDeferred)
             self.assertFalse(self.sketch.isComputeDeferred)
         self.sketch.timelineObject.rollTo.assert_not_called()
 
     def test_nested_bulk_edit_keeps_callers_deferred_state(self):
         self.sketch.isComputeDeferred = True
-        with links._batch_edit(self.sketch):
+        with links.batch_edit(self.sketch):
             self.assertTrue(self.sketch.isComputeDeferred)
         self.assertTrue(self.sketch.isComputeDeferred)
         self.sketch.timelineObject.rollTo.assert_not_called()
