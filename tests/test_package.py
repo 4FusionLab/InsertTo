@@ -7,13 +7,23 @@ from tempfile import TemporaryDirectory
 import unittest
 import zipfile
 
-from scripts.build import build
+from scripts.build import build, candidate_files
 from scripts.check_project import validate
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class PackageTests(unittest.TestCase):
+    def test_fusion_generated_editor_settings_stay_out_of_package(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = root / '.vscode'
+            settings.mkdir()
+            (settings / 'launch.json').write_text('{}')
+            entry = root / 'InsertTo.py'
+            entry.touch()
+            self.assertEqual(candidate_files(root), [entry])
+
     def test_metadata_contract(self):
         product, initialized = validate(ROOT, allow_template=True)
         self.assertTrue(product)

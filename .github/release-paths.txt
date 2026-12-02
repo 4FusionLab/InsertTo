@@ -1,4 +1,4 @@
-# Distribution inputs only; documentation, tests, CI and policy do not publish.
-FusionAddin/**
+# Only shipped add-in inputs may trigger an automatic GitHub Release.
+InsertTo/**
 scripts/build.py
 .fusion-addin.json

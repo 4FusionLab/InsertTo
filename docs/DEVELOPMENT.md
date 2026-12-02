@@ -4,24 +4,17 @@
 
 ## Architecture
 
-- `<Product>/<Product>.py`: Autodesk Fusion entry point, command and event lifecycle. This module imports `adsk`, so **do not import it in offline unit tests**.
-- `<Product>/config.py`: stable command identifier and product metadata. Generated once.
-- `<Product>/core.py`: plain Python, independently testable calculation and domain logic.
-- `<Product>/<Product>.manifest`: Autodesk Fusion add-in metadata; the release builder stamps the computed version into the ZIP without rewriting the checkout.
+- `InsertTo/InsertTo.py`: Autodesk Fusion entry point, command and event lifecycle. This module imports `adsk`, so **do not import it in offline unit tests**.
+- `InsertTo/config.py`: stable command identifier and product metadata. Generated once.
+- `InsertTo/svg_geometry.py` resolves SVG units, normalizes paths and computes page and artwork placement in millimetres. It runs without Fusion.
+- `InsertTo/fusion_import.py` reads sketch contours, measures imported curves and converts between page, frame and sketch coordinates.
+- `InsertTo/frame_link.py` stores the frame reference and placement settings on the sketch. After a frame edit, it updates the existing fixed splines so downstream features can keep their references.
+- `InsertTo/dialog.py` manages file and frame selections, inputs, preview and execution.
+- `InsertTo/InsertTo.manifest`: Autodesk Fusion add-in metadata; the release builder stamps the computed version into the ZIP without rewriting the checkout.
 - `scripts/build.py`: deterministic archive, SHA-256, secret/symlink guardrails.
 - `.github/release-paths.txt`: reviewed allowlist of files that affect the shipped runtime.
 
-## Workflow for a new product
-
-1. Create a new repository from the GitHub template. The source template deliberately cannot be published.
-2. Run **Actions → Initialize add-in** on `main`. This workflow is unavailable on the template itself and deletes itself from the generated project. It creates the project-specific manifest UUID and command ID.
-3. The initializer pushes a generated commit using GitHub's built-in token; that push does **not** automatically trigger other push workflows. It explicitly dispatches a read-only CI workflow to validate the generated project, without making a release.
-4. If local initialization was used instead, run `python scripts/init_addin.py --name MyAddin --repo 4FusionLab/MyAddin`, `python scripts/check_project.py` and tests, then push to your repository.
-5. Implement the command. Keep all Fusion API calls on the appropriate Fusion execution thread and separate them from pure computation. Add test coverage and native Fusion acceptance evidence.
-6. When shipped runtime files change, push to `main` or merge a PR. Green CI and an eligible runtime path automatically publish a versioned stable GitHub Release.
-7. Do not add direct releases for docs, tests, CI, or policy-only changes. Do not create tags manually.
-
-## Local validation
+## Local build
 
 ```bash
 python scripts/check_project.py
@@ -29,20 +22,17 @@ python -m unittest discover -s tests -v
 python scripts/build.py --version 0.1.0
 ```
 
-An uninitialized source template may be tested using `--allow-template` but **cannot** publish; new products must not use that flag in release scripts.
-
-## Install in Fusion
-
-1. Download the ZIP from the product's GitHub Releases, or build it locally.
-2. Extract it so the Fusion API AddIns folder contains `<Product>/<Product>.manifest` and `<Product>/<Product>.py`. Do not install the ZIP as a double-nested directory.
-3. Open Autodesk Fusion, go to **Utilities → Add-Ins** and start the add-in. Check the add-in entry in the SOLID **ADD-INS** panel.
-4. Run the starter command. It should show a message and **must not modify the design**. Disable the add-in and verify the command/control disappears.
-5. Repeat on macOS and Windows for OS-specific dependencies/geometry/UI, noting differences. Do not claim that CI has run native Fusion acceptance.
+The archive in `dist/` contains the installable InsertTo folder. For development, register that folder or the source package via **Scripts and Add-Ins**. Edit a sketch and open **Insert → Smart Insert → SVG**.
 
 ## Native acceptance checklist
 
 - Install, start, stop and restart without duplicated controls or leaking handlers.
-- Command can be opened, cancelled and executed; result is correct and safe.
+- Import a 50 × 20 mm SVG in an 80 × 60 mm rectangle. Fit should produce 80 × 32 mm. At **Align → Top**, the upper edges should meet and the lower gap should be 28 mm. Stretch should produce 80 × 60 mm.
+- Insert with **Link to frame** enabled and finish the edit. Change the frame from 80 × 60 mm to 100 × 60 mm, keeping InsertTo running. The linked 50 × 20 mm SVG should become 100 × 40 mm in Fit or 100 × 60 mm in Stretch. Confirm the same fixed splines update and the frame dimensions remain editable. Repeat with the option off and check that the SVG keeps its inserted size.
+- Repeat Fit with a 5 mm inset on every side. The fitted SVG should measure 70 × 28 mm, with 5 mm at the top when aligned there.
+- Select an SVG with unequal blank margins. Compare placement using the page and the artwork, and repeat in a rotated rectangular frame. Check each result against the selected bounds.
+- Insert without a frame. Check the original physical size, rotate and scale about an anchor and move the artwork in sketch coordinates. Compare the preview with the committed curves.
+- Cancel with a preview active and verify the original sketch geometry and curve count. Execute, undo and redo a separate insertion.
 - Active document changes, missing documents and model deletion do not cause unsafe writes.
 - Test parametric and direct modeling as applicable; verify timeline updates, units, undo and redo.
 - CAD API interactions, UI event order, preview lifecycle and performance are checked inside Fusion.

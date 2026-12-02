@@ -2,32 +2,36 @@
 
 <p align="center"><img src="docs/assets/logo.png" width="104" alt="InsertTo logo"></p>
 
-[Русская версия](README.ru.md)
+Place SVG curves in an Autodesk Fusion sketch at their physical size, or fit them to a sketch profile.
 
-A reusable **Autodesk Fusion add-in starter** for 4FusionLab. It includes a working command, a Fusion manifest, offline tests, cross-platform CI, deterministic ZIP packaging and the shared 4FusionLab automatic release policy.
+[Русская версия](README.ru.md) · [Report an issue](https://github.com/4FusionLab/InsertTo/issues)
 
-## Create a new add-in
+## Insert an SVG
 
-1. Click **Use this template** → **Create a new repository**, preferably in the `4FusionLab` organization.
-2. In the new repository open **Actions → Initialize add-in → Run workflow**. The repository name becomes the Python add-in package name; you can enter a friendly display name and description.
-3. The initialization commit generates a **new manifest UUID and command ID**, renames the add-in package and prepares the bilingual project README files.
-4. Develop your add-in in its package directory. Run `python -m unittest discover -s tests -v` and `python scripts/build.py --version 0.1.0` for a local verification.
-5. After initialization, every push or merged PR to `main` which touches **shipped runtime files** is eligible for an automatic release, subject to green CI. Documentation and test-only changes do not publish.
+1. On the **Solid** or **Sketch** tab, open **Insert → Smart Insert → SVG** and choose the file. While editing a sketch, the curves go into that sketch. Outside sketch editing, select a construction plane or planar face in **Sketch plane** to create a sketch, or select a profile or contour in an existing sketch to insert there.
+2. Choose **Use bounds of → SVG page** to include the file’s blank margins. Choose **Artwork** to position and scale the extents of the curves Fusion can import.
+3. For free placement, leave **Frame (optional)** empty. The selected bounds start at their original size, centered on the sketch origin. Use **Transform** to move, rotate or uniformly scale the drawing with the handles or numeric inputs. Construction lines outline the selected bounds.
+4. To fit the SVG to a frame, select a shaded profile or a closed sketch contour. One edge selects an isolated closed chain. You can also select its segments individually. Choose **Fit to frame** and, if needed, set an equal **Inset** on all four sides.
+5. Check the preview and the dimensions beside **Insert** in the dialog. Click **Insert** to keep the curves or **Cancel** to discard the preview.
 
-If Actions cannot be enabled yet, run the initializer locally: `python scripts/init_addin.py --name MyNewAddin --display-name "My New Add-in"`, commit its changes and push.
+In **Original size** and when placing without a frame, **Width** and **Height** set the size of the selected SVG bounds before rotation. The chain links these fields using the original aspect ratio. Unlock it to set both dimensions independently. **Scale Plane XY** multiplies both dimensions last. For example, 40 × 20 mm at a factor of 1.5 inserts at 60 × 30 mm.
 
-> Never install or publish the uninitialized `FusionAddin` placeholder as a real product.
+| Fit to frame | Result before manual transforms |
+| --- | --- |
+| Fit | Preserves proportions and fits the selected bounds inside the inset frame. If there is spare space, **Align** offers three positions along that axis. |
+| Stretch | Sets width and height independently to fill the inset frame. |
+| Original size | Preserves the SVG’s physical dimensions. Use **Align from** to match any of nine points on the selected bounds to the corresponding point on the inset frame. |
 
-## What is shared?
+In **Fit** and **Stretch**, **Link to frame** is enabled by default. InsertTo creates fixed splines for the SVG. Move the frame to move the drawing with it, or edit the frame dimensions to resize it. Fusion records the frame edit and the automatic SVG update as two undo steps. Keep InsertTo running so it can update the splines after the edit. For individually editable SVG curves, turn off **Link to frame** before inserting. To link a drawing inserted with an earlier version, insert it again with the option enabled.
 
-- GitVersion.Tool **6.8.2** and conventional commit conventions.
-- Immutable, SHA-pinned composite Actions from [4FusionLab/.github](https://github.com/4FusionLab/.github).
-- CI on Linux, macOS and Windows; offline tests are distinct from real Fusion acceptance.
-- ZIP and SHA-256 verification; no manually created release tags.
-- Separate English and Russian documentation and `AGENTS.md` rules for coding agents.
+For example, fitting a 50 × 20 mm page in an 80 × 60 mm frame gives 80 × 32 mm. With **Align → Center**, there is 14 mm above and below. With **Align → Top**, the upper edges coincide and the 28 mm of spare space is below. This example uses a zero inset.
 
-The repository is a template, not an existing 4FusionLab product. See `docs/DEVELOPMENT.md` after scaffolding is installed.
+A rectangular frame follows the direction of its sketch edges. Other closed contours use their bounding rectangle along the sketch axes, so the SVG can extend outside an irregular outline. A page declared 50 mm wide stays 50 mm wide at original size and scale 1. SVG pixel dimensions use 96 px per inch.
 
-## Prepare product documentation
+## Verified in Fusion
 
-The initializer creates starter pages, not finished product documentation. Before publishing a product, replace the starter description in **both** `README.md` and `README.ru.md` with accurate, separately written English and Russian text. Follow the [product README guidelines](https://github.com/4FusionLab/.github/blob/main/README_GUIDELINES.md): explain the user outcome and actual workflow, link real releases and support, give install steps, and state important limitations and verified platform status. Include safety warnings prominently when relevant; preserve existing examples and assets. Check links, language parity and the current license before delivery. Write documentation in English with a separate Russian version; intermediate working notes do not require translation.
+On macOS, Fusion 2706.1.17 produced a 50 × 50 mm sketch from a 50 mm medallion SVG. A 50 × 20 mm test drawing in an 80 × 60 mm frame measured 80 × 32 mm in **Fit** and 80 × 60 mm in **Stretch**. With **Stretch** and **Link to frame**, changing an 80 × 50 mm rectangular frame to 100 × 50 mm resized the linked ellipse after the edit. The 5 mm inset was preserved, and a 10 mm extrusion based on that profile updated from 21.99 to 28.27 cm³. Moving the frame 12 mm right and 4 mm down moved both linked drawings by the same amounts. For Fit, Stretch and free placement with the scale handle, the preview and inserted curves had matching bounds. Native Windows acceptance is pending.
+
+## Install from source
+
+In Fusion, open **Scripts and Add-Ins**, add the repository’s inner `InsertTo` folder (the folder containing `InsertTo.manifest`), and start **InsertTo**. For a local ZIP and the automated checks, see [Development](docs/DEVELOPMENT.md).
