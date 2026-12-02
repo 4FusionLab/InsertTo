@@ -1,4 +1,6 @@
-# 4FusionLab · Шаблон аддина Autodesk Fusion
+# InsertTo
+
+<p align="center"><img src="docs/assets/logo.png" width="104" alt="Логотип InsertTo"></p>
 
 [English](README.md)
 
