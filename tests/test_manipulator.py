@@ -106,17 +106,21 @@ class TransformTests(unittest.TestCase):
         self.assertTrue(self.t.changed('rotateSVG'))
         self.assertEqual(self.t.values(), (15., -4., angle.value, 1.))
 
-    def test_uniform_scale_grip_after_move_preserves_translated_rotation_center(self):
-        self.assertTrue(self.t.apply_drag((15., -4., .2, 1.)))
+    def test_scale_field_after_move_preserves_translated_rotation_center(self):
+        x, y, angle, scale = self.t.fields
+        x.value, y.value, angle.value = 1.5, -.4, .2
+        self.assertTrue(self.t.read_drag())
         angle = self.t.fields[2]
         angle.setManipulator.reset_mock()
-        self.assertTrue(self.t.apply_drag((15., -4., .2, 2.)))
+        scale.value = 2.
+        self.assertTrue(self.t.changed('scaleSVG'))
         angle.setManipulator.assert_not_called()
         self.assertEqual(self.t.values(), (15., -4., .2, 2.))
-        self.assertFalse(self.t.apply_drag((15., -4., .2, 2.)))
         self.assertFalse(self.t.read_drag())
-        self.assertFalse(self.t.apply_drag((0., 0., 0., 0.)))
-        self.assertEqual(self.t.values(), (15., -4., .2, 2.))
+        scale.value = 0.
+        self.assertFalse(self.t.read_drag())
+        with self.assertRaisesRegex(ValueError, 'positive scale'):
+            self.t.values()
 
     def test_same_plane_reuses_controls_and_occurrence_basis_survives_scratch_sketch(self):
         x = self.t.fields[0]
@@ -138,3 +142,78 @@ class TransformTests(unittest.TestCase):
         self.assertFalse(self.t.changed('offsetX'))
         with self.assertRaisesRegex(ValueError, 'valid Transform'):
             self.t.values()
+
+
+class TriadTests(unittest.TestCase):
+    def setUp(self):
+        module = load_dialog()
+        sdk = module.adsk.core
+        self.enterContext(patch.object(sdk.Point3D, 'create', side_effect=Coordinates))
+        self.enterContext(patch.object(sdk.Vector3D, 'create', side_effect=Coordinates))
+        self.enterContext(patch.object(sdk.Matrix3D, 'create', side_effect=self.matrix))
+        self.enterContext(patch.object(sdk, 'TriadChanges', SimpleNamespace(TriadChangeXYScale=14)))
+        self.t = module.TriadControls(Mock())
+        self.t.create_fields()
+        self.t.triad.id = 'placementTransform'
+        self.t.triad.isValidExpressions = True
+        self.t.triad.lastChangeMade = 0
+        self.sketch = Mock(assemblyContext=None)
+        self.sketch.parentComponent.parentDesign.activeOccurrence = None
+        self.sketch.sketchToModelSpace.side_effect = lambda point: Coordinates(5, 6 + point.x, 7 + point.y)
+
+    @staticmethod
+    def matrix():
+        matrix = Mock()
+
+        def set_basis(*basis):
+            matrix.getAsCoordinateSystem.return_value = basis
+            return True
+
+        matrix.setWithCoordinateSystem.side_effect = set_basis
+        return matrix
+
+    def test_native_control_is_hidden_until_queued_position_is_applied(self):
+        triad = self.t.triad
+        triad.hideAll.assert_called_once_with()
+        self.assertTrue(triad.isXYPlaneTranslationVisible)
+        self.assertTrue(triad.isXYPlaneScalingVisible)
+        self.assertFalse(triad.isVisible)
+        self.assertFalse(triad.isEnabled)
+        self.assertTrue(self.t.position(self.sketch, (10, 20)))
+        self.assertFalse(triad.isVisible)
+        self.assertTrue(self.t.apply_position())
+        origin, vx, vy, _ = triad.transform.getAsCoordinateSystem()
+        self.assertEqual(origin.asArray(), (5, 7, 9))
+        self.assertEqual(vx.asArray(), (0, 1, 0))
+        self.assertEqual(vy.asArray(), (0, 0, 1))
+        self.assertTrue(triad.isVisible)
+        self.assertEqual(self.t.values(), (0, 0, 0, 1))
+        self.t.hide()
+        self.assertFalse(triad.isVisible)
+
+    def test_native_matrix_motion_preserves_scale_and_can_reanchor(self):
+        triad = self.t.triad
+        self.t.position(self.sketch, (10, 20))
+        self.t.apply_position()
+        triad.xYPlaneScaleFactor = 1.5
+        triad.lastChangeMade = 14
+        self.assertTrue(self.t.changed(triad.id))
+        self.assertEqual(self.t.values(), (0, 0, 0, 1.5))
+
+        triad.lastChangeMade = 4
+        triad.xYPlaneScaleFactor = 1.
+        pose = triad.transform
+        pose.setWithCoordinateSystem(Coordinates(5, 8.5, 8.6), Coordinates(0, 0, 1),
+                                     Coordinates(0, -1, 0), Coordinates(1, 0, 0))
+        self.assertTrue(self.t.changed(triad.id))
+        x, y, angle, scale = self.t.values()
+        self.assertAlmostEqual(x, 15)
+        self.assertAlmostEqual(y, -4)
+        self.assertAlmostEqual(angle, math.pi / 2)
+        self.assertEqual(scale, 1.5)
+        self.assertFalse(self.t.read_drag())
+
+        self.assertTrue(self.t.position(self.sketch, (20, 30)))
+        self.assertTrue(self.t.apply_position())
+        self.assertEqual(triad.transform.getAsCoordinateSystem()[0].asArray(), (5, 9.5, 9.6))
+        self.assertEqual(self.t.values()[3], 1.5)

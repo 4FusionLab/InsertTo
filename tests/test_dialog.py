@@ -30,8 +30,6 @@ class DialogEventsTests(unittest.TestCase):
         command.commandInputs.addSelectionInput.return_value.selectionCount = 0
         with patch.object(module, '_listen'), patch.object(module, 'SizeControls'):
             self.session = module._Dialog(command)
-        self.make_grips = self.enterContext(patch('InsertTo.canvas_grips.CanvasGrips'))
-        self.make_grips.return_value.drag.return_value = None
         self.session.sizes.update.return_value = (1, 1)
         self.session.sizes.handles.return_value = False
         self.capture = self.enterContext(patch.object(drag_graphics.DragGraphics, 'capture'))
@@ -71,7 +69,7 @@ class DialogEventsTests(unittest.TestCase):
             self.session._preview(args)
         self.assertFalse(args.isValidResult)
         self.session.transform.hide.assert_called_once()
-        self.make_grips.assert_not_called()
+        self.session.transform.position.assert_not_called()
         previous = self.session.document
         self.changed('svgFile')  # The picker did not return DialogOK.
         self.assertIs(self.session.document, previous)
@@ -168,7 +166,7 @@ class DialogEventsTests(unittest.TestCase):
             self.assertEqual(initial.pivot, (5, 1))
             session.transform.values.return_value = (4, 3, 0.6, 2)
             session.transform.changed.return_value = True
-            self.changed('rotateSVG')
+            self.changed('placementTransform')
             preview = self.graphics.show.call_args.args[0]
             self.assertEqual(preview.pivot, (9, 4))
             self.assertEqual(preview.rotation, 0.6)

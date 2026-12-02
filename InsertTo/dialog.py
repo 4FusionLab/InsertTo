@@ -2,13 +2,14 @@
 
 from pathlib import Path
 import traceback
+from uuid import uuid4
 
 import adsk.core
 import adsk.fusion
 
 from . import drag_graphics, frame_link, fusion_import, preview_source, svg_geometry
 from .dimensions import SizeControls
-from .manipulator import TransformControls
+from .manipulator import TransformControls, TriadControls
 
 
 _RESOURCES = Path(__file__).with_name('resources')
@@ -105,12 +106,13 @@ class _Dialog:
         self.inset.tooltip = 'Apply an equal margin inside all four sides of the frame.'
         self.link = inputs.addBoolValueInput('linkFrame', 'Link to frame', True, '', True)
         self.link.tooltip = 'Update the inserted curves when the source frame changes.'
-        self.transform = TransformControls(inputs, units, native_handles=self.link is None)
-        self.sizes = SizeControls(self.transform.group.children, units) if self.link is not None else None
-        if not self.transform.native_handles:
-            # Fusion binds input changes to the dialog built during command creation.
+        if self.link is None:
+            self.transform = TransformControls(inputs, units)
+            self.sizes = None
+        else:
+            self.transform = TriadControls(inputs)
+            self.sizes = SizeControls(self.transform.group.children, units)
             self.transform.create_fields()
-        self.grips = None
         self.command = command
         self.status = inputs.addTextBoxCommandInput('importStatus', '', '', 2, True)
         self.status.isFullWidth = True
@@ -121,14 +123,21 @@ class _Dialog:
             _listen(command.inputChanged, adsk.core.InputChangedEventHandler, self._changed),
             _listen(command.validateInputs, adsk.core.ValidateInputsEventHandler, self._validate),
             _listen(command.executePreview, adsk.core.CommandEventHandler, self._preview),
-            _listen(command.mouseMove, adsk.core.MouseEventHandler, self._mouse_move),
-            _listen(command.mouseDown, adsk.core.MouseEventHandler, self._drag_begin),
-            _listen(command.mouseUp, adsk.core.MouseEventHandler, self._drag_end),
-            _listen(command.mouseDragBegin, adsk.core.MouseEventHandler, self._drag_begin),
-            _listen(command.mouseDragEnd, adsk.core.MouseEventHandler, self._drag_end),
+            _listen(command.mouseUp, adsk.core.MouseEventHandler, self._dragged),
+            _listen(command.mouseDragEnd, adsk.core.MouseEventHandler, self._dragged),
             _listen(command.mouseDrag, adsk.core.MouseEventHandler, self._dragged),
             _listen(command.execute, adsk.core.CommandEventHandler, self._execute),
         ]
+        if self.link is None:
+            self.handlers.append(_listen(command.mouseMove, adsk.core.MouseEventHandler,
+                                         self.transform.check_angle_origin))
+        else:
+            self._triad_event_id = f'4FusionLab_InsertTo_PlaceTriad_{uuid4().hex}'
+            event = self.app.registerCustomEvent(self._triad_event_id)
+            self.handlers.extend((
+                _listen(event, adsk.core.CustomEventHandler, self._apply_triad_pose),
+                _listen(command.destroy, adsk.core.CommandEventHandler, self._release_triad_event),
+            ))
 
     def _status(self, message):
         if self.status.text != message:
@@ -182,36 +191,24 @@ class _Dialog:
             self.app.log(traceback.format_exc())
             self.preview_error = str(exc)
 
-    def _drag_begin(self, args):
-        if self.grips and not self.grips.dragging:
-            try:
-                values = self.transform.values()
-            except ValueError:
-                return
-            self.grips.dragBegin(args, values)
-
-    def _mouse_move(self, args):
-        if self.grips and self.grips.dragging:
-            if args.button & adsk.core.MouseButtons.LeftMouseButton:
-                self._dragged(args)
-        else:
-            self.transform.check_angle_origin(args)
-
-    def _drag_end(self, args):
-        try:
-            self._dragged(args)
-        finally:
-            if self.grips:
-                self.grips.end()
-
-    def _dragged(self, args):
-        values = self.grips.drag(args) if self.grips else None
-        if values is not None:
-            if self.transform.apply_drag(values):
-                self._move_graphics()
-        elif self.transform.read_drag():
+    def _dragged(self, _args):
+        if self.transform.read_drag():
             self.preview_error = ''
             self._move_graphics()
+
+    def _apply_triad_pose(self, _args):
+        try:
+            if self.transform.apply_position():
+                self.app.activeViewport.refresh()
+        except Exception as exc:
+            self.app.log(traceback.format_exc())
+            self.transform.hide()
+            self.close()
+            self.preview_error = f'Preview failed. {exc}'
+            self._status(self.preview_error)
+
+    def _release_triad_event(self, _args):
+        self.app.unregisterCustomEvent(self._triad_event_id)
 
     def _move_graphics(self):
         if self.graphics:
@@ -224,18 +221,10 @@ class _Dialog:
                 self._status(self.preview_error)
 
     def _show_preview(self, target):
-        from .canvas_grips import CanvasGrips
-
         self.graphics.show(target)
-        if self.grips is None:
-            self.grips = CanvasGrips(self.app.activeViewport)
-        self.grips.show(self.transform.root, self.transform.plane_basis, target)
         self.app.activeViewport.refresh()
 
     def close(self):
-        if self.grips:
-            self.grips.clear()
-            self.grips = None
         if self.graphics:
             self.graphics.clear()
         self.graphics = self.graphics_key = self.graphics_pivot = None
@@ -384,7 +373,9 @@ class _Dialog:
             if baseline.pivot != self.graphics_pivot or not self.transform.group.isVisible:
                 if destination is None:
                     destination = fusion_import.sketch_for_target(self.design, sketch, plane)
-                self.transform.position(destination, baseline.pivot)
+                if self.transform.position(destination, baseline.pivot):
+                    # Fusion ignores writes to the native triad during executePreview.
+                    self.app.fireCustomEvent(self._triad_event_id)
                 self.graphics_pivot = baseline.pivot
             outline = None
             if not self.frame.selectionCount:

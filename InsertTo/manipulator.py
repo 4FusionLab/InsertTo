@@ -5,13 +5,152 @@ import math
 import adsk.core
 
 
+def _sketch_basis(sketch):
+    design = sketch.parentComponent.parentDesign
+    if sketch.assemblyContext is None:
+        occurrence = design.activeOccurrence
+        if occurrence and occurrence.component == sketch.parentComponent:
+            sketch = sketch.createForAssemblyContext(occurrence)
+    point = adsk.core.Point3D.create
+    origin = sketch.sketchToModelSpace(point(0, 0, 0))
+    vx = origin.vectorTo(sketch.sketchToModelSpace(point(1, 0, 0)))
+    vy = origin.vectorTo(sketch.sketchToModelSpace(point(0, 1, 0)))
+    basis = tuple(tuple(item.asArray()) for item in (origin, vx, vy, vx.crossProduct(vy)))
+    return design.rootComponent, basis
+
+
+def _transform_group(inputs):
+    group = inputs.addGroupCommandInput('transformGroup', 'Transform')
+    group.isVisible = False
+    group.isExpanded = True
+    return group
+
+
+class TriadControls:
+    """Fusion's native planar translation, rotation, and uniform scale."""
+
+    def __init__(self, inputs):
+        self.group = _transform_group(inputs)
+        self.triad = None
+        self._position = None
+        self._pending = None
+        self._last_values = (0., 0., 0., 1.)
+        self._updating = False
+
+    def create_fields(self):
+        triad = self.group.children.addTriadCommandInput(
+            'placementTransform', adsk.core.Matrix3D.create()
+        )
+        if triad is None or not triad.hideAll():
+            raise ValueError('Fusion could not create the Transform manipulator.')
+        triad.isEnabled = False
+        triad.isVisible = False
+        triad.isXTranslationVisible = True
+        triad.isYTranslationVisible = True
+        triad.isXYPlaneTranslationVisible = True
+        triad.isZRotationVisible = True
+        triad.isXYPlaneScalingVisible = True
+        triad.tooltip = 'Scale Plane XY is applied after Width and Height.'
+        self.triad = triad
+
+    def handles(self, input_id):
+        return not self._updating and input_id == self.triad.id
+
+    def changed(self, input_id):
+        return self.handles(input_id) and self.read_drag()
+
+    def values(self):
+        if self._position is None or not self.group.isVisible or self._pending is not None:
+            return self._last_values
+        if not self.triad.isValidExpressions:
+            raise ValueError('Enter valid Transform distances, angle and scale.')
+        _, (origin, vx, vy, _), (px, py) = self._position
+        pivot, x_axis, _, _ = self.triad.transform.getAsCoordinateSystem()
+        # The matrix contains the actual pose, including when a native planar
+        # move follows a rotation. Resolve it in the fixed sketch axes.
+        displacement = tuple(p - o for p, o in zip(pivot.asArray(), origin))
+        x_axis = x_axis.asArray()
+        cosine = sum(a * b for a, b in zip(x_axis, vx))
+        sine = sum(a * b for a, b in zip(x_axis, vy))
+        # Fusion reports planar scale separately and resets its property when
+        # the user starts a different operation on the triad.
+        scale = self._last_values[3]
+        if self.triad.lastChangeMade == adsk.core.TriadChanges.TriadChangeXYScale:
+            scale = self.triad.xYPlaneScaleFactor
+        values = (
+            10 * sum(a * b for a, b in zip(displacement, vx)) - px,
+            10 * sum(a * b for a, b in zip(displacement, vy)) - py,
+            math.atan2(sine, cosine),
+            scale,
+        )
+        if not all(map(math.isfinite, values)) or scale <= 0:
+            raise ValueError('Transform requires a positive scale and finite coordinates.')
+        return values
+
+    def read_drag(self):
+        if self._updating or self._position is None or not self.group.isVisible or self._pending:
+            return False
+        try:
+            values = self.values()
+        except ValueError:
+            return False
+        if all(math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-10)
+               for a, b in zip(self._last_values, values)):
+            return False
+        self._last_values = values
+        return True
+
+    def position(self, sketch, pivot_xy_mm):
+        root, basis = _sketch_basis(sketch)
+        position = (root, basis, tuple(pivot_xy_mm))
+        if self.group.isVisible and self._position == position:
+            self._pending = None
+            return False
+        queue = self._pending is None
+        dx, dy, angle, _ = values = self.values()
+        px, py = pivot_xy_mm
+        origin, vx, vy, vz = basis
+        pivot = adsk.core.Point3D.create(*(
+            o + (x * (px + dx) + y * (py + dy)) / 10 for o, x, y in zip(origin, vx, vy)
+        ))
+        c, s = math.cos(angle), math.sin(angle)
+        vector = adsk.core.Vector3D.create
+        x_axis = vector(*(c*x + s*y for x, y in zip(vx, vy)))
+        y_axis = vector(*(c*y - s*x for x, y in zip(vx, vy)))
+        matrix = adsk.core.Matrix3D.create()
+        if not matrix.setWithCoordinateSystem(pivot, x_axis, y_axis, vector(*vz)):
+            raise ValueError('Fusion could not position the Transform manipulator.')
+        self._pending = (position, matrix, values)
+        return queue
+
+    def apply_position(self):
+        if self._pending is None:
+            return False
+        position, matrix, values = self._pending
+        self._pending = None
+        self._updating = True
+        try:
+            self.group.isVisible = True
+            self.triad.isEnabled = True
+            self.triad.isVisible = True
+            self.triad.transform = matrix
+            self._position = position
+            self._last_values = values
+        finally:
+            self._updating = False
+        return True
+
+    def hide(self):
+        self._pending = None
+        if self.group.isVisible:
+            self.triad.isEnabled = False
+            self.triad.isVisible = False
+            self.group.isVisible = False
+
+
 class TransformControls:
-    def __init__(self, inputs, length_units, *, native_handles=True):
-        self.group = inputs.addGroupCommandInput('transformGroup', 'Transform')
-        self.group.isVisible = False
-        self.group.isExpanded = True
-        self.length_units = length_units
-        self.native_handles = native_handles
+    def __init__(self, inputs, _length_units):
+        self.group = _transform_group(inputs)
         self.fields = []
         self.root = self.plane_basis = self._pivot = None
         self._last_values = (0., 0., 0., 1.)
@@ -21,20 +160,13 @@ class TransformControls:
     def create_fields(self):
         children = self.group.children
         real = adsk.core.ValueInput.createByReal
-        if self.native_handles:
-            # Fusion draws native manipulators even when their parent group is hidden.
-            self.fields = [
-                children.addDistanceValueCommandInput('offsetX', 'Move X', real(0)),
-                children.addDistanceValueCommandInput('offsetY', 'Move Y', real(0)),
-                children.addAngleValueCommandInput('rotateSVG', 'Rotation', real(0)),
-            ]
-        else:
-            self.fields = [
-                children.addValueInput('offsetX', 'Move X', self.length_units, real(0)),
-                children.addValueInput('offsetY', 'Move Y', self.length_units, real(0)),
-                children.addValueInput('rotateSVG', 'Rotation', 'deg', real(0)),
-            ]
-        self.fields.append(children.addValueInput('scaleSVG', 'Scale factor', '', real(1)))
+        # Fusion draws native manipulators even when their parent group is hidden.
+        self.fields = [
+            children.addDistanceValueCommandInput('offsetX', 'Move X', real(0)),
+            children.addDistanceValueCommandInput('offsetY', 'Move Y', real(0)),
+            children.addAngleValueCommandInput('rotateSVG', 'Rotation', real(0)),
+            children.addValueInput('scaleSVG', 'Scale factor', '', real(1)),
+        ]
         self.fields[2].tooltip = 'Drag the rotation handle to rotate about the pivot.'
         self.fields[-1].tooltip = ('Drag the corner handle to scale about the anchor. '
                                    'Scale is applied after Width and Height.')
@@ -70,28 +202,11 @@ class TransformControls:
             return False
         self._updating = True
         try:
-            if self.native_handles:
-                self._place_handles(values, previous=self._last_values)
+            self._place_handles(values, previous=self._last_values)
             self._last_values = values
         finally:
             self._updating = False
         return True
-
-    def apply_drag(self, values_mm):
-        """Apply a canvas drag in sketch mm, radians and uniform factor."""
-        if self._updating or self.plane_basis is None or not self.group.isVisible:
-            return False
-        x, y, angle, scale = values_mm
-        if not all(map(math.isfinite, (x, y, angle, scale))) or scale <= 0:
-            return False
-        self._updating = True
-        try:
-            for field, value in zip(self.fields, (x / 10, y / 10, angle, scale)):
-                if not math.isclose(field.value, value, rel_tol=1e-12, abs_tol=1e-12):
-                    field.value = value
-        finally:
-            self._updating = False
-        return self.read_drag()
 
     def _place_handles(self, values, previous=None):
         origin, vx, vy, _ = self.plane_basis
@@ -118,18 +233,8 @@ class TransformControls:
 
     def position(self, sketch, pivot_xy_mm):
         """Place all handles in root component coordinates, including occurrence sketches."""
-        design = sketch.parentComponent.parentDesign
-        if sketch.assemblyContext is None:
-            occurrence = design.activeOccurrence
-            if occurrence and occurrence.component == sketch.parentComponent:
-                sketch = sketch.createForAssemblyContext(occurrence)
-        point = adsk.core.Point3D.create
-        origin = sketch.sketchToModelSpace(point(0, 0, 0))
-        vx = origin.vectorTo(sketch.sketchToModelSpace(point(1, 0, 0)))
-        vy = origin.vectorTo(sketch.sketchToModelSpace(point(0, 1, 0)))
-        basis = tuple(tuple(item.asArray()) for item in (origin, vx, vy, vx.crossProduct(vy)))
+        root, basis = _sketch_basis(sketch)
         pivot = tuple(pivot_xy_mm)
-        root = design.rootComponent
         if self.group.isVisible and self.root == root and self.plane_basis == basis and self._pivot == pivot:
             return
         self._updating = True
@@ -142,8 +247,7 @@ class TransformControls:
             for field in self.fields[:3]:
                 field.isVisible = True
                 field.isEnabled = True
-            if self.native_handles:
-                self._place_handles(values)
+            self._place_handles(values)
             self._last_values = values
         finally:
             self._updating = False
