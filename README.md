@@ -1,31 +1,27 @@
-# 4FusionLab · Fusion Add-in Template
+# InsertTo
 
-[Русская версия](README.ru.md)
+Insert SVG artwork into an Autodesk Fusion sketch at its physical size or scale it to a selected frame.
 
-A reusable **Autodesk Fusion add-in starter** for 4FusionLab. It includes a working command, a Fusion manifest, offline tests, cross-platform CI, deterministic ZIP packaging and the shared 4FusionLab automatic release policy.
+[Русская версия](README.ru.md) · [Report an issue](https://github.com/4FusionLab/InsertTo/issues)
 
-## Create a new add-in
+## Insert an SVG
 
-1. Click **Use this template** → **Create a new repository**, preferably in the `4FusionLab` organization.
-2. In the new repository open **Actions → Initialize add-in → Run workflow**. The repository name becomes the Python add-in package name; you can enter a friendly display name and description.
-3. The initialization commit generates a **new manifest UUID and command ID**, renames the add-in package and prepares the bilingual project README files.
-4. Develop your add-in in its package directory. Run `python -m unittest discover -s tests -v` and `python scripts/build.py --version 0.1.0` for a local verification.
-5. After initialization, every push or merged PR to `main` which touches **shipped runtime files** is eligible for an automatic release, subject to green CI. Documentation and test-only changes do not publish.
+1. Edit a sketch and open **Insert → Smart Insert → SVG**.
+2. Choose the SVG file. For **Frame**, select a shaded profile or a closed sketch contour. You can select one edge of an isolated closed chain or select the segments individually.
+3. Choose a scale mode and check the preview and dimensions. Click **Insert** to keep the curves, or **Cancel** to discard the preview.
 
-If Actions cannot be enabled yet, run the initializer locally: `python scripts/init_addin.py --name MyNewAddin --display-name "My New Add-in"`, commit its changes and push.
+| Scale | Placement |
+| --- | --- |
+| Fit | Centers the SVG page and scales it proportionally until one dimension meets the frame. |
+| Stretch | Scales width and height independently to fill the frame. |
+| Original size | Preserves the SVG page size. Choose one of nine anchors to align matching corners, edge midpoints or centers on the page and frame. |
 
-> Never install or publish the uninitialized `FusionAddin` placeholder as a real product.
+A rectangular frame follows its sketch edges, including rotated rectangles. Other closed contours supply their bounding rectangle along the sketch axes. Curves can extend outside an irregular contour. Placement includes blank margins in the SVG page. A 50 mm page stays 50 mm wide in **Original size**. SVGs using pixels use 96 px per inch. The result consists of the vector curves supported by Fusion’s SVG importer.
 
-## What is shared?
+## Verified in Fusion
 
-- GitVersion.Tool **6.8.2** and conventional commit conventions.
-- Immutable, SHA-pinned composite Actions from [4FusionLab/.github](https://github.com/4FusionLab/.github).
-- CI on Linux, macOS and Windows; offline tests are distinct from real Fusion acceptance.
-- ZIP and SHA-256 verification; no manually created release tags.
-- Separate English and Russian documentation and `AGENTS.md` rules for coding agents.
+On macOS, Fusion 2706.1.17 produced a 50 × 50 mm sketch from a 50 mm medallion SVG. A 50 × 20 mm test drawing in an 80 × 60 mm frame measured 80 × 32 mm in **Fit** and 80 × 60 mm in **Stretch**. Native Windows acceptance is pending.
 
-The repository is a template, not an existing 4FusionLab product. See `docs/DEVELOPMENT.md` after scaffolding is installed.
+## Install from source
 
-## Prepare product documentation
-
-The initializer creates starter pages, not finished product documentation. Before publishing a product, replace the starter description in **both** `README.md` and `README.ru.md` with accurate, separately written English and Russian text. Follow the [product README guidelines](https://github.com/4FusionLab/.github/blob/main/README_GUIDELINES.md): explain the user outcome and actual workflow, link real releases and support, give install steps, and state important limitations and verified platform status. Include safety warnings prominently when relevant; preserve existing examples and assets. Check links, language parity and the current license before delivery. Write documentation in English with a separate Russian version; intermediate working notes do not require translation.
+In Fusion, open **Scripts and Add-Ins**, add the repository’s inner `InsertTo` folder (the folder containing `InsertTo.manifest`), and start **InsertTo**. For a local ZIP and the automated checks, see [Development](docs/DEVELOPMENT.md).

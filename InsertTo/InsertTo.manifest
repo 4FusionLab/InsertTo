@@ -1,10 +1,10 @@
 {
   "autodeskProduct": "Fusion360",
   "type": "addin",
-  "id": "00000000-0000-4000-8000-000000000000",
+  "id": "d4f953a4-7cc6-4027-9699-dc025ebc8966",
   "author": "Pavel Kuznetsov",
   "description": {
-    "": "A starter add-in for Autodesk Fusion by 4FusionLab."
+    "": "Import SVG artwork into a sketch frame with accurate dimensions and live placement preview."
   },
   "version": "0.1.0",
   "runOnStartup": false,

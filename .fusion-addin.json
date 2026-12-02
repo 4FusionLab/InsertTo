@@ -1,6 +1,6 @@
 {
-  "name": "FusionAddin",
-  "display_name": "Fusion Add-in Template",
-  "description": "A starter add-in for Autodesk Fusion by 4FusionLab.",
-  "initialized": false
+  "name": "InsertTo",
+  "display_name": "InsertTo",
+  "description": "Import SVG artwork into a sketch frame with accurate dimensions and live placement preview.",
+  "initialized": true
 }
